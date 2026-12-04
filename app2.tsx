@@ -2760,7 +2760,7 @@ function Landing({ onStart, onSkip, onPrimer, band = "phone", tall }) {
     <div style={{ background: P.surface, borderRadius: 14, padding: wide ? "20px 22px" : "16px 17px", marginBottom: 18 }}>
       <p style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: P.dim, margin: "0 0 11px" }}>Before you start</p>
       <p style={fact}><span style={dot} />{MODULES.length} modules, {mins} minutes, designed for separate sittings. It remembers where you stopped.</p>
-      <p style={fact}><span style={dot} />Every waveform is synthesised from published parameters, apart from the short real recordings in the last module. It teaches recognition, not acquisition, and it is not a patient.</p>
+      <p style={fact}><span style={dot} />Every waveform is synthesised from published parameters, apart from the short real recordings in Real records. It teaches recognition, not acquisition, and it is not a patient.</p>
       <p style={fact}><span style={dot} />Nothing is downloaded and nothing is sent anywhere. Your progress stays on this device. Links open in a new tab, and only if you tap one.</p>
       <p style={{ ...fact, margin: 0 }}><span style={dot} />Mapped to the ESAIC 2026 learning outcomes, but it cannot certify you against them.</p>
     </div>
@@ -3358,7 +3358,7 @@ function MoreScreen({ prog, persist, theme, onTheme, onShowIntro, band = "phone"
             spectral array for anaesthetists learning to read the brain rather than the number.
           </p>
           <p style={{ fontFamily: UI, fontSize: 14.5, lineHeight: 1.55, color: P.ink, margin: "0 0 14px" }}>
-            Every waveform is synthesised from published parameters, apart from the short real recordings in the last module. It teaches recognition, not acquisition. It is
+            Every waveform is synthesised from published parameters, apart from the short real recordings in Real records. It teaches recognition, not acquisition. It is
             mapped to the ESAIC 2026 learning outcomes and cannot certify anyone against them — that paper defines
             outcomes only and sets no assessment standard. Nothing is downloaded and no data leaves this device. The doi and site links open in a new tab, and only when you tap them.
           </p>
