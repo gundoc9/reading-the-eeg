@@ -1,7 +1,43 @@
 # Reading the EEG — handoff
 
-**Current build: v31, 4 December 2026.** 16 modules, 128 teaching points, 60 drills, 148 minutes, and a 31-card basics primer.
+**Current build: v32, 4 December 2026.** 17 modules, 141 teaching points, 71 drills, 159 minutes, and a 31-card basics primer.
 The source is `app2.tsx`. `app2.jsx` is the old v29 source, kept for reference only: do not rebuild from it.
+
+## What v32 added to v31
+
+1. **A real case, start to finish** (module 17). VitalDB case 4165, a man of 38 on propofol and remifentanil (no volatile, no nitrous oxide), followed in eight stretches of 62 or 74 seconds: awake, induction, after induction, maintenance, an interruption, lightening, emergence, awake again. Carried inside `app2.tsx` with the monitor's BIS, EMG and SR and the pump's propofol estimate for every second, and the spectrogram of his whole recording in columns of ten seconds.
+2. **A strip of the whole case.** Spectrogram, BIS (40 to 60 shaded) and propofol estimate on one clock, with two arrows that step through the eight stretches. A ribbon over the trace shows the same recording with a mark at the stretch on screen.
+3. **A stretch plays from its beginning.** A line marks the place on the trace and the spectrogram, the three seconds of spectrogram after it are left empty, and "starts again" is written where a stretch runs over its end. Each stretch has its own fixed vertical scale.
+4. **Three real artefacts** at the end of What is not the brain: muscle after waking, eye movement before induction, and the event that returns every 610 seconds. The database does not label that event; the wording gives it as a reading of its ten-minute clock, with Harada 2021 as the source for the monitor's ten-minute impedance check.
+5. **Eleven drills** appended: eight on the case, three on the recordings of Real records.
+6. **Use without a signal.** `sw.js`, beside `index.html`, keeps a copy of the page and its icon. Network first, the copy after four seconds or on failure. It is registered only at the page's own address: not from a file, not in a frame. About says whether this device holds a copy.
+7. **Counts that cannot go stale.** The number of modules on the opening screen and in the link-preview description is counted from the list.
+8. **The build stops on a syntax error.** The compiler emits a page even from a source it cannot parse.
+9. **A second of clock draws a second of record.** The scope and the basics cards each worked out the samples a frame owed and dropped the fraction, so a trace ran at 120 samples a second against a record's 128, in every version up to v31. The fraction is now carried to the next frame (`SCOPE.owed`, and `owed` on a basics card's state). The scope's spectrogram is moved on by the samples drawn, so a column is 32 samples of record on every screen, as it already was in the opening history and on the basics cards. The engine is untouched: this is how fast its samples are asked for.
+
+## Files in the repository (v32)
+
+As for v31 below, with these changes: `sw.js` (new, served beside the page, and the worker's source: `build_html.py` reads it from beside itself), `gates8.js` (new: 112 gates that hold the case to the database's own numbers, the wording to the case, and the clock to a clock), `smoke.cjs` (21 runtime gates), `theme_gates_v32.py`, `mutate_v32.py` (103 deliberate faults in six rounds, each caught by a named check), and `run_gates.sh`, which now runs `gates8.js` and the v32 theme gates: 359 gates and the 21 runtime ones. `gates8.js` reads `data3/reference_v32.json`, which is kept on the author's Mac with the rest of the working files.
+
+Kept on the author's Mac in `Downloads/Reading the EEG v32`, not in the repository: the four patch scripts that turn v31 into v32 (`patch/p11` to `p14`), the extract of the case and its builders, the browser checks (`sweep_case.cjs`, `clock_check.cjs`, `realtime_check.cjs`, `test_offline.cjs`), the wording sheet he approved, and `NOTES.md`.
+
+## Changing v32 safely
+
+- The engine is untouched since v31: `engine.js` and the engine block of `app2.tsx` still match line for line.
+- The tables of the case are generated: `data3/build_case.py` makes them from the extract, and `patch/p11_realcase.py` writes them into the source. Do not edit them by hand. `data3/mk_reference.py` makes the independent reference that `gates8.js` checks them against.
+- A sentence in module 17 that quotes a figure is tied to that figure by a gate. Change the two together.
+- The name of the worker's store, `reading-the-eeg-1`, is in `sw.js` and in `app2.tsx`. The build fails if they differ. Change it only to throw away every kept copy.
+- GitHub Pages lets a browser reuse a page for ten minutes, so a new version can take that long to show, with or without the worker.
+- After any change to the scope or the strip, run `sweep_case.cjs` at phone, iPad and Mac size, and `test_offline.cjs` after any change to `sw.js`.
+- After any change to a frame loop (the scope's `step`, the basics cards' `pAdvance`), run `clock_check.cjs`, which hands out frames at 12, 30, 60 and 120 a second with motion as usual and at 30, 60, 90 and 120 with motion reduced, and `realtime_check.cjs`, which reads a wall clock. A minute of frames must draw a minute of record and 240 columns.
+- Two limits of the scope are older than v32 and were left alone. It does not catch up a gap of more than a tenth of a second between frames, so that a tab coming back from the background does not race. With motion reduced it draws at most twelve times a second. Together they mean that a screen giving fewer than about twelve frames a second falls behind the clock.
+- The browser checks read the caption of a stretch in the frame in which the scope works out a column, because the caption is refreshed with each column, four times a second.
+
+## Still open after v32
+
+- The case is one adult. No open paediatric recordings are held.
+- Diathermy is not in the app: the database does not mark it, and nothing in the recordings could honestly be called it.
+- The link-preview address in `build_html.py` is still the github.io one, which redirects.
 
 ## What v31 added to v30
 
