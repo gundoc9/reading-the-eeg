@@ -14,10 +14,11 @@ The source is `app2.tsx`. `app2.jsx` is the old v29 source, kept for reference o
 7. **Counts that cannot go stale.** The number of modules on the opening screen and in the link-preview description is counted from the list.
 8. **The build stops on a syntax error.** The compiler emits a page even from a source it cannot parse.
 9. **A second of clock draws a second of record.** The scope and the basics cards each worked out the samples a frame owed and dropped the fraction, so a trace ran at 120 samples a second against a record's 128, in every version up to v31. The fraction is now carried to the next frame (`SCOPE.owed`, and `owed` on a basics card's state). The scope's spectrogram is moved on by the samples drawn, so a column is 32 samples of record on every screen, as it already was in the opening history and on the basics cards. The engine is untouched: this is how fast its samples are asked for.
+10. **The link preview names the site.** `SITE` in `build_html.py` is `https://ganeshsivasankara.com/reading-the-eeg/`, so the card of a shared link gives that address and takes its picture from it. It was the github.io address, which redirects. This went live in a second commit on 4 December 2026 and changes three tags in the head of the page and nothing else: the version is still v32. The build fails if the three tags disagree or name the github.io address for this app.
 
 ## Files in the repository (v32)
 
-As for v31 below, with these changes: `sw.js` (new, served beside the page, and the worker's source: `build_html.py` reads it from beside itself), `gates8.js` (new: 112 gates that hold the case to the database's own numbers, the wording to the case, and the clock to a clock), `smoke.cjs` (21 runtime gates), `theme_gates_v32.py`, `mutate_v32.py` (103 deliberate faults in six rounds, each caught by a named check), and `run_gates.sh`, which now runs `gates8.js` and the v32 theme gates: 359 gates and the 21 runtime ones. `gates8.js` reads `data3/reference_v32.json`, which is kept on the author's Mac with the rest of the working files.
+As for v31 below, with these changes: `sw.js` (new, served beside the page, and the worker's source: `build_html.py` reads it from beside itself), `gates8.js` (new: 112 gates that hold the case to the database's own numbers, the wording to the case, and the clock to a clock), `smoke.cjs` (21 runtime gates), `theme_gates_v32.py`, `mutate_v32.py` (104 deliberate faults in six rounds, each caught by a named check), and `run_gates.sh`, which now runs `gates8.js` and the v32 theme gates: 359 gates and the 21 runtime ones. `gates8.js` reads `data3/reference_v32.json`, which is kept on the author's Mac with the rest of the working files.
 
 Kept on the author's Mac in `Downloads/Reading the EEG v32`, not in the repository: the four patch scripts that turn v31 into v32 (`patch/p11` to `p14`), the extract of the case and its builders, the browser checks (`sweep_case.cjs`, `clock_check.cjs`, `realtime_check.cjs`, `test_offline.cjs`), the wording sheet he approved, and `NOTES.md`.
 
@@ -37,7 +38,7 @@ Kept on the author's Mac in `Downloads/Reading the EEG v32`, not in the reposito
 
 - The case is one adult. No open paediatric recordings are held.
 - Diathermy is not in the app: the database does not mark it, and nothing in the recordings could honestly be called it.
-- The link-preview address in `build_html.py` is still the github.io one, which redirects.
+- The About page still gives the author's three other apps at their github.io addresses. Not asked for, so left as it is.
 
 ## What v31 added to v30
 

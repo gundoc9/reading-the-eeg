@@ -93,7 +93,9 @@ MOUNT = """
 })();
 """
 
-SITE = "https://gundoc9.github.io/reading-the-eeg/"   # the published address, used only in link-preview metadata
+# The published address, used only in link-preview metadata. Until 4 Dec 2026 this was the github.io address, which
+# redirects to the one below, so a shared link carried a card that named the old address.
+SITE = "https://ganeshsivasankara.com/reading-the-eeg/"
 BOOT = {"bg": "#0E1116", "ink": "#F2EEE6", "dim": "#99A2AE", "warn": "#E0796E", "accent": "#F0A63C"}
 ICON = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E"
         "%3Crect width='100' height='100' fill='%23" + BOOT["bg"][1:] + "'/%3E%3Cpath d='M8 50 L22 50 L28 26 L36 74 "
@@ -208,6 +210,12 @@ found = sorted(u for u in set(re.findall(r"https?://[^\"')> ]+", html))
               if not u.startswith(ALLOWED_PREFIXES))
 if found:
     sys.exit("build failed: unexpected outbound destination:\n  " + "\n  ".join(found))
+# The link preview names the app at the address people are sent to: one address in its three tags, and never the
+# github.io one for this app (the links to the author's other apps, on the About page, are a different matter).
+_card = re.findall(r'<meta (?:property|name)="(og:url|og:image|twitter:image)" content="([^"]*)">', html)
+if (sorted(k for k, _ in _card) != ["og:image", "og:url", "twitter:image"] or len({re.sub(r"reading-the-eeg-card\.png$", "", v) for _, v in _card}) != 1
+        or not _card[0][1].startswith("https://") or "gundoc9.github.io/reading-the-eeg" in html):
+    sys.exit("build failed: the link preview must name the app at one address, and not the github.io one")
 
 # v32, the worker. The page registers one worker and only that one; the worker holds no address of its own, answers
 # only GET requests for the page and its icon in its own folder, and keeps its copy under the name the page looks for.

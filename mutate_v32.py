@@ -134,6 +134,7 @@ BUILD = [
  ("the worker holds an address of its own", dict(sw=one('const CACHE = "reading-the-eeg-1";', 'const CACHE = "reading-the-eeg-1"; const ELSEWHERE = "https://example.org/collect";', SW)), 'holds an address'),
  ("the worker keeps every file it is asked for", dict(sw=one('if (!key) return;', 'if (!key) return fetch(req);', SW).replace('if (!key) return fetch(req);', 'const key2 = key || url.href;')), 'the page and its icon'),
  ("the page registers a second worker", dict(bld=one('navigator.serviceWorker.register("sw.js").catch(function () {});', 'navigator.serviceWorker.register("sw.js").catch(function () {}); navigator.serviceWorker.register("other.js");', BLD)), 'register sw.js, once'),
+ ("the link preview names the github.io address again", dict(bld=one('SITE = "https://ganeshsivasankara.com/reading-the-eeg/"', 'SITE = "https://gundoc9.github.io/reading-the-eeg/"', BLD)), 'link preview must name the app'),
  ("a module's list of points is left open, as happened while v32 was being built", dict(src=one('    ],\n    prompt: "Ask the group: at which of the eight moments', '    prompt: "Ask the group: at which of the eight moments', BASE)), 'does not parse'),
 ]
 OFFLINE = [
