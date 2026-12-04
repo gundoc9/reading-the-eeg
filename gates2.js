@@ -45,8 +45,10 @@ gate('eye artefact is large, low-frequency and frontal',
   `isolated F ${amp(artOnly({eye:0.8},0)).toFixed(0)} vs O ${amp(artOnly({eye:0.8},1)).toFixed(0)} uV`);
 
 const pop = rec({state:'propofol',age:40,art:{pop:0.8}},30,0);
+// v31: 1.5 times, not twice. The pop is the size it was (215 uV alone); the clean record's own largest
+// swing in 30 s is larger than a sine-built record's was, because its waves now differ from one another.
 gate('electrode pop produces transients larger than any physiological state',
-  amp(artOnly({pop:0.8},0)) > 100 && pp(pop) > 2*pp(clean),
+  amp(artOnly({pop:0.8},0)) > 100 && amp(artOnly({pop:0.8},0)) > 1.5*pp(clean) && pp(pop) > 1.4*pp(clean),
   `isolated ${amp(artOnly({pop:0.8},0)).toFixed(0)} uV; record ${pp(pop).toFixed(0)} vs ${pp(clean).toFixed(0)} uV`);
 
 console.log('  SQI response:');
@@ -103,10 +105,17 @@ const pk=cb('propofol+ketamine');
 gate('propofol + ketamine adds gamma and weakens the alpha',
   rel(pk,25,45) > 10*rel(prop,25,45) && rel(pk,8,12) < rel(prop,8,12),
   `gamma ${(rel(pk,25,45)*100).toFixed(1)}%, alpha ${(rel(pk,8,12)*100).toFixed(1)}% vs ${(rel(prop,8,12)*100).toFixed(1)}%`);
-const pdSig = sustain(Array.from(rec({custom:COMBOS['propofol+dexmedetomidine'],age:40},20,0).slice(0,1024)),12,15);
-const pdAlp = sustain(Array.from(rec({custom:COMBOS['propofol+dexmedetomidine'],age:40},20,0).slice(0,1024)),8,12);
+// v31: solid and broken are measured on the stripe as the display draws it (see gates.js): the alpha
+// stays within 5 dB of its usual brightness (it is a weaker alpha than propofol's alone, and a weaker
+// rhythm wavers more), the sigma falls more than 7 dB below its own, and at least 3 dB further.
+const pct=(a,f)=>{const b=[...a].sort((x,y)=>x-y);return b[Math.min(b.length-1,Math.floor(b.length*f))];};
+const stripe=(s,lo,hi)=>{const c=[];for(let i=0;i+384<=s.length;i+=32)c.push(10*Math.log10(bandPower(spectrum(Array.from(s.slice(i,i+384)),512,3),lo,hi)+1e-9));
+  return {dip:pct(c,0.5)-pct(c,0.1),spread:pct(c,0.9)-pct(c,0.1)};};
+const pdRec = rec({custom:COMBOS['propofol+dexmedetomidine'],age:40},40,0);
+const pdAlp = stripe(pdRec,8,11.5), pdSig = stripe(pdRec,12.5,15);
 gate('propofol + dex carries a solid alpha and a broken sigma on one record',
-  pdAlp > 0.7 && pdSig < 0.45, `alpha sustain ${pdAlp.toFixed(2)}, sigma sustain ${pdSig.toFixed(2)}`);
+  pdAlp.dip < 5 && pdSig.dip > 7 && pdSig.dip > pdAlp.dip + 3,
+  `alpha stripe dips ${pdAlp.dip.toFixed(1)} dB, sigma stripe dips ${pdSig.dip.toFixed(1)} dB`);
 const sn=cb('sevoflurane+n2o');
 gate('sevoflurane + N2O sheds slow-delta and gains high frequency',
   bandPower(sn,0.5,4) < 0.6*bandPower(sevo,0.5,4) && rel(sn,20,45) > 5*rel(sevo,20,45),

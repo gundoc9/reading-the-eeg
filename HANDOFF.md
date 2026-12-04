@@ -1,6 +1,56 @@
 # Reading the EEG — handoff
 
-**Current build: v30, 26 October 2026.** The source is `app2.tsx` (31-card primer). `app2.jsx` is the older v29 source with the 23-card primer and pre-sweep wording, kept for reference only: do not rebuild from it. v30 changes: the paragraph repeated on five primer band cards cut (it stays on Slow), one drill option reworded (module 12, SEF95 near 28 Hz), one word in The index primer card. Everything below describes v14 and is kept as history.
+**Current build: v31, 4 December 2026.** 16 modules, 128 teaching points, 60 drills, 148 minutes, and a 31-card basics primer.
+The source is `app2.tsx`. `app2.jsx` is the old v29 source, kept for reference only: do not rebuild from it.
+
+## What v31 added to v30
+
+1. **Real records** (module 15). Nine short stretches of frontal EEG from the VitalDB open dataset (Lee 2022, CC BY 4.0), cut, centred and joined so each repeats, and carried inside `app2.tsx`. Each shows the monitor's own BIS and SR. Three drills. No recording from the picture study is in the app.
+2. **Drawn waves that look recorded.** A sustained rhythm fills its band, bursts come at uneven intervals, the gap between slow-delta and alpha is filled, muscle has no ruled lines. Six figures quoted in the text were re-measured on the new drawing.
+3. **Spikes and seizures** (module 16). A spike as a named element, spikes now and then, repeating spikes, and a seizure drawn from the ACNS 2021 definition and labelled as drawn. Two points on status epilepticus. Four drills, a reference card, eight sources. Bench can lay the patterns over any state.
+4. **Measurements drawn on the trace.** A single element carries its width under it. Each stretch of a drawn burst suppression that stays within 5 µV for half a second carries a bracket, and the longest in view the words "under 5 µV". Real recordings, a record with no bursts, and the basics cards are not marked.
+5. **Elements as long as their captions say.** The measure used to add 0.1 s, so each element was drawn that much short. Each now eases in and out.
+6. **Small corrections.** Mains is found on the trace (the spectrogram stops at 40 Hz); module checks draw their questions at random; a "New in v31" line on the home screen; "adult" on the three lines that say no anaesthetised cortex passes 150 µV; basics cards 17 and 18 quote 900 and 140 ms.
+
+## Files in the repository
+
+| File | What it is |
+|---|---|
+| `index.html` | the built page; this is what the live site serves |
+| `app2.tsx` | the source: engine, recordings, curriculum, drills, primer, UI |
+| `engine.js` | the reference engine. The engine block inside `app2.tsx` matches it line for line, apart from `export` |
+| `mini.js`, `build_html.py` | the renderer and the build script |
+| `gates.js` to `gates7.js` | 166 signal gates. `gates7.js` covers the measurements drawn on the trace |
+| `content_gates.cjs`, `smoke.cjs` | 36 curriculum gates and 17 runtime gates |
+| `theme_gates_v31.py` | 45 gates that hold v31 against v30 line by line: every changed engine or curriculum line is declared with its reason |
+| `mutate_engine_v31.py`, `mutate_v31.py` | 35 and 25 deliberate faults, each caught by a named gate |
+| `run_gates.sh` | runs every suite |
+
+Kept on the author's Mac in `Downloads/Reading the EEG v31`, not in the repository: the nine patch scripts that turn v30 into v31 (`patch/p1` to `p9`), the VitalDB extract and its builder, the browser sweeps, the wording sheet he approved, and `NOTES.md`. The paths inside the gate and mutation scripts are those of the session that wrote them.
+
+## Changing v31 safely
+
+Section 4 below still gives the order. In addition:
+
+- The app's engine block must stay level with `engine.js`. Patch both with the same edit and compare them before anything else.
+- `transient()` places an element by the clock alone. The scope moves its own clock on when an element screen opens, so no engine state is involved and the basics cards are unaffected. Keep it that way.
+- The smoke test seeds `useState` by call order: append a hook, never insert one.
+- After any change to the scope, run the browser sweep that reads the canvas (`sweep_m17.cjs` on the Mac) at phone, iPad and Mac size. It holds each drawn bracket against the pixels of the trace.
+- The page is put live by committing through GitHub's web pages from a signed-in browser. A push from a Claude session is refused: the repository is not linked.
+
+## Still open after v31
+
+- Real recordings are adult only. No open paediatric recordings are held.
+- Spikes and seizures are drawn, not recorded, and the screen says so.
+- Electrode application, impedance and filters, and live artefact mitigation, are still not taught.
+- There is still no validated assessment, and the coverage map is still self-assessed.
+- Gibert 2012 and Miao 2022 were read as abstracts and are flagged on screen.
+
+---
+
+Everything below describes v14 and v30 and is kept as history.
+
+**v30, 26 October 2026:** the paragraph repeated on five primer band cards cut (it stays on Slow), one drill option reworded (module 12, SEF95 near 28 Hz), one word in The index primer card.
 
 **Current build: v14.** 14 modules, 104 teaching points, 46 drills, 131 minutes.
 173 gates across seven suites, all green.
@@ -129,7 +179,7 @@ per-device in `localStorage`.
 
 ## 7. Live site
 
-**https://gundoc9.github.io/reading-the-eeg/**
+**https://gundoc9.github.io/reading-the-eeg/** and **https://ganeshsivasankara.com/reading-the-eeg/**
 
 Hosted on GitHub Pages from the repository `gundoc9/reading-the-eeg`, public,
 licensed CC BY-NC-ND 4.0. `index.html` in the repository root is the built page.

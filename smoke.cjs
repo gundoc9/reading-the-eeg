@@ -64,6 +64,8 @@ function fakeCtx() {
   return {
     fillStyle: "", strokeStyle: "", lineWidth: 1, lineJoin: "", imageSmoothingEnabled: true,
     fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, drawImage() {},
+    // v31: the scope writes its measurements on the trace
+    font: "", textAlign: "", textBaseline: "", globalAlpha: 1, fillText() {}, measureText(t) { return { width: String(t).length * 7 }; },
     createImageData(w, h) { return { data: new Uint8ClampedArray(w * h * 4), width: w, height: h }; },
     putImageData() {},
   };

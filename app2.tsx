@@ -54,6 +54,46 @@ function pulses(seed, t, period, dur, edge = 0.12) {
   return Math.max(0, Math.min(1, r));
 }
 
+// ---- a rhythm is a band, not a line ----------------------------------------
+// Each rhythm of a state is drawn as NB_K partials spread across its band, each
+// with a fixed frequency and phase of its own. Their sum waxes, wanes and wanders
+// as a recorded rhythm does; a single sine drew a ruled line. NB_GAIN sets the
+// size: the larger cycles reach the amplitude the state declares, as the sine
+// did on every cycle, so a state's peak-to-peak stays close to what it was.
+const NB_K = 16;
+const NB_GAIN = 0.76;
+const _nb = new Map();
+function partials(f, bw) {
+  const key = f * 1000 + bw;
+  let p = _nb.get(key);
+  if (p) return p;
+  const fk = [], ph = [], wk = [];
+  let s = 0;
+  for (let k = 0; k < NB_K; k++) {
+    // one partial in each slice of the band, placed at random inside its slice
+    const u = (k + hash(f * 31 + k * 7.3 + 575)) / NB_K * 2 - 1;
+    fk.push(Math.max(0.12, f + u * bw / 2));
+    ph.push(hash(f * 17 + k * 3.1 + 575) * 6.2832);
+    const v = Math.exp(-0.8 * u * u);
+    wk.push(v); s += v * v;
+  }
+  p = { fk, ph, wk: wk.map((v) => NB_GAIN * v / Math.sqrt(s)) };
+  _nb.set(key, p);
+  return p;
+}
+// how wide each band is drawn, in Hz
+function bandWidth(f) { return f < 1.5 ? 1.1 : f < 4 ? 1.4 : f < 8 ? 2.2 : f < 13 ? 3.0 : f < 25 ? 5.0 : 5.0; }
+function rhythm(f, t, shape, bw) {
+  const p = partials(f, bw);
+  let v = 0;
+  for (let k = 0; k < NB_K; k++) {
+    const th = 2 * Math.PI * p.fk[k] * t + p.ph[k];
+    // slow waves are not sinusoidal: second harmonic sharpens the down state
+    v += p.wk[k] * (shape === 'slow' ? Math.sin(th) + 0.3 * Math.sin(2 * th + 1.2) : Math.sin(th));
+  }
+  return v;
+}
+
 // ---- channel weighting ----------------------------------------------------
 // frontal vs occipital gain per band, per condition.
 // Awake alpha is the posterior dominant rhythm; propofol/sevo alpha is frontal
@@ -96,7 +136,7 @@ const STATES = {
   quiet: {
     label: 'Isolated element',
     comps: [],
-    noise: 0.35,
+    noise: 0.35, bg: 0,
   },
   awake: {
     label: 'Awake, eyes closed',
@@ -113,7 +153,7 @@ const STATES = {
       // frontal awake high-frequency activity includes muscle artifact (Guay 2025)
       { f: 41.0, amp: 0.9, topo: 'front', mode: 'sustained', band: 'gamma', emg: true },
     ],
-    noise: 1.9, ageAlpha: false, ageSlow: false,
+    noise: 1.9, bg: 0.15, ageAlpha: false, ageSlow: false,
   },
   nrem2: {
     label: 'NREM stage 2 sleep',
@@ -122,7 +162,7 @@ const STATES = {
       { f: 2.4, amp: 9, topo: 'flat', mode: 'sustained', band: 'delta' },
       { f: 13.2, amp: 20, topo: 'front', mode: 'spindle', band: 'sigma' },
     ],
-    noise: 2.2, kcomplex: true,
+    noise: 2.2, bg: 0.08, kcomplex: true,
   },
   rem: {
     label: 'REM sleep',
@@ -132,7 +172,7 @@ const STATES = {
       { f: 17.0, amp: 3.8, topo: 'flat', mode: 'sustained', band: 'beta' },
       { f: 29.0, amp: 3.4, topo: 'front', mode: 'sustained', band: 'gamma' },
     ],
-    noise: 5.2,
+    noise: 5.2, bg: 0.1,
   },
   propofol: {
     label: 'Propofol, surgical depth',
@@ -172,17 +212,19 @@ const STATES = {
       { f: 2.4, amp: 10, topo: 'flat', mode: 'sustained', band: 'delta' },
       { f: 13.0, amp: 14, topo: 'front', mode: 'spindle', band: 'sigma' },
     ],
-    noise: 2.0, ageAlpha: true, ageSlow: true,
+    noise: 2.0, bg: 0.08, ageAlpha: true, ageSlow: true,
   },
 };
 
 // ---- engine ---------------------------------------------------------------
 function makeEngine(seed = 3) {
-  let n1 = 0, n2 = 0, n3 = 0; // pink-ish filter state
+  let n1 = 0, n2 = 0, n3 = 0, n4 = 0, n5 = 0, n6 = 0; // background filter state
   // returns uV sample at time t (s) for channel ch (0 frontal, 1 occipital)
   return function sample(t, cfg, ch) {
       // cfg.custom carries a directly supplied state (case timeline, combination)
       const st = cfg.custom || STATES[cfg.state] || STATES.awake;
+      // a state may carry a recorded signal in place of components: play it as it is
+      if (st.play) return st.play(t, ch) * (cfg.gain ?? 1);
       const age = cfg.age ?? 40;
       const aA = st.ageAlpha ? alphaAge(age) : 1;
       const aS = st.ageSlow ? slowAge(age) : 1;
@@ -200,16 +242,39 @@ function makeEngine(seed = 3) {
         // awake delta: dominant in infants, receding through childhood, near
         // absent in the adult awake record (Markus 2026)
         if (c.band === 'awakeDelta') a *= st.ageAwakeDelta ? awakeDeltaAge(age) : 0;
-        const th = 2 * Math.PI * c.f * t;
-        // slow waves are not sinusoidal: second harmonic sharpens the down state
-        v += c.shape === 'slow' ? a * (Math.sin(th) + 0.3 * Math.sin(2 * th + 1.2)) : a * Math.sin(th + c.f);
+        if (c.mode === 'sustained' || c.mode === 'antiphase') {
+          // a rhythm that stays fills its band
+          v += a * rhythm(c.f, t, c.shape, c.bw ?? bandWidth(c.f));
+        } else {
+          // A run that comes and goes (a spindle, a gamma burst) stays one oscillator,
+          // being too short to wander, and is scaled as the rhythms are. A spindle is
+          // scaled a little further: the typical cycle of a slow wave is smaller than
+          // the amplitude its power implies, and a spindle keeps its proportion to the
+          // wave it rides on. The one-band demonstrations stay as they were: their
+          // captions say one oscillator.
+          const th = 2 * Math.PI * c.f * t;
+          const g = c.mode === 'waxing' ? a : c.mode === 'spindle' ? a * NB_GAIN * 0.85 : a * NB_GAIN;
+          // slow waves are not sinusoidal: second harmonic sharpens the down state
+          v += c.shape === 'slow' ? g * (Math.sin(th) + 0.3 * Math.sin(2 * th + 1.2)) : g * Math.sin(th + c.f);
+        }
       }
       // pink-ish background
       const w = (hash(Math.round(t * FS) * 1.7 + seed) - 0.5) * 2;
       n1 = 0.997 * n1 + w * 0.016;
       n2 = 0.985 * n2 + w * 0.040;
       n3 = 0.90 * n3 + w * 0.18;
-      v += (n1 + n2 + n3) * st.noise * 2.3;
+      // the noise is scaled with the rhythms, so each state keeps the proportions it had;
+      // the isolated element and the one-band demonstrations (bg 0) are drawn as before
+      v += (n1 + n2 + n3) * st.noise * 2.3 * (st.bg === 0 ? 1 : NB_GAIN);
+      // The broadband activity that fills a recorded spectrogram between its bands:
+      // white noise through three one-pole stages, level to about 8 Hz and falling
+      // above, which is the shape measured on the VitalDB recordings from 3 to 40 Hz.
+      // A state sets how much of it there is (bg, 1 under a general anaesthetic) and
+      // it shrinks with age as the slow waves do.
+      n4 = 0.5 * n4 + (1 - 0.5) * w;
+      n5 = 0.5 * n5 + (1 - 0.5) * n4;
+      n6 = 0.5 * n6 + (1 - 0.5) * n5;
+      v += 20 * n6 * (st.bg ?? 1) * aS;
 
       // burst suppression gate (Guay 2025: suppression < 5 uV, threshold 10 uV,
       // electrocerebral inactivity <= 2 uV)
@@ -224,20 +289,43 @@ function makeEngine(seed = 3) {
       if (st.emg) art.emg = Math.max(art.emg || 0, st.emg);
       v += artefact(t, art, ch, st);
       // named waveform elements
-      v += transient(t, cfg, ch) + stateTransient(t, st, ch);
+      v += transient(t, cfg, ch) + stateTransient(t, st, ch) + discharge(t, cfg, ch);
       return v * (cfg.gain ?? 1);
   };
 }
 
+// Burst timing. Time is cut into 64 s blocks of 16 cycles whose lengths differ, as
+// the intervals between recorded bursts do, and which still average 4 s.
+const _bsBlock = new Map();
+function bsCycles(b) {
+  let c = _bsBlock.get(b);
+  if (c) return c;
+  const len = [];
+  let sum = 0;
+  for (let k = 0; k < 16; k++) { const L = 0.6 + 0.8 * hash(b * 16.7 + k * 3.3 + 187); len.push(L); sum += L; }
+  c = { t0: [], len: len.map((L) => L * 64 / sum) };
+  let t = 0;
+  for (let k = 0; k < 16; k++) { c.t0.push(t); t += c.len[k]; }
+  if (_bsBlock.size > 64) _bsBlock.clear();
+  _bsBlock.set(b, c);
+  return c;
+}
 // burst-suppression gate: 1 during a burst, 0 during suppression, soft edges.
+// Each cycle holds one burst, placed anywhere in it. The suppressed share of a
+// cycle varies evenly about bsr, so over many cycles it is bsr.
 function bsGate(t, bsr) {
   if (bsr <= 0) return 1;
   if (bsr >= 0.99) return 0;
-  const period = 4.0;
-  const burst = period * (1 - bsr);
-  const idx = Math.floor(t / period);
-  const jit = (hash(idx * 3.3 + 91) - 0.5) * period * 0.3;
-  const u = t - (idx * period + jit);
+  const b = Math.floor(t / 64), c = bsCycles(b), tb = t - b * 64;
+  let k = 0;
+  while (k < 15 && tb >= c.t0[k + 1]) k++;
+  const L = c.len[k];
+  let burst = L * (1 - bsr - Math.min(bsr, 1 - bsr) * 0.25 * (2 * hash(b * 5.1 + k * 9.7 + 187) - 1));
+  // The readout counts half-second pieces, and a piece that straddles the edge of a
+  // burst counts as burst. Each burst is drawn that much short, so the measured
+  // ratio lands close to the ratio set, as it did before.
+  burst -= Math.min(0.28, 0.3 * burst);
+  const u = tb - (c.t0[k] + (L - burst) * 0.25 * hash(b * 2.3 + k * 4.1 + 187));
   if (u < 0 || u > burst) return 0;
   const e = Math.min(u, burst - u) / 0.09;
   return Math.max(0, Math.min(1, e));
@@ -338,6 +426,34 @@ function measuredBSR(sig, fs = FS) {
   return n ? sup / n : 0;
 }
 
+// v31: the stretches a reader would call suppressed. A sample belongs to one when some half
+// second holding it stays within 5 uV, the criterion the ratio above counts in pieces. The
+// stretches are written to `out` as pairs of sample numbers, first and last, from sample i0
+// on, and the count is returned. Nothing is allocated once the scratch is long enough.
+let _spanQ = new Int32Array(0);
+function suppressedSpans(sig, out, i0 = 0, fs = FS) {
+  const w = Math.round(0.5 * fs), n = sig.length;
+  if (_spanQ.length < 2 * n) _spanQ = new Int32Array(2 * n);
+  const q = _spanQ;                          // the running maximum in q[0..n), the minimum in q[n..2n)
+  let xh = 0, xt = 0, nh = 0, nt = 0, count = 0, end = -2;
+  for (let i = i0; i < n; i++) {
+    while (xt > xh && sig[q[xt - 1]] <= sig[i]) xt--;
+    q[xt++] = i;
+    while (nt > nh && sig[q[n + nt - 1]] >= sig[i]) nt--;
+    q[n + nt++] = i;
+    const a = i - w + 1;                     // the half second that ends at sample i begins here
+    if (a < i0) continue;
+    while (q[xh] < a) xh++;
+    while (q[n + nh] < a) nh++;
+    if (sig[q[xh]] - sig[q[n + nh]] >= 5) continue;
+    if (count && a <= end + 1) out[2 * count - 1] = i;          // it joins the stretch before it
+    else if (2 * count + 1 < out.length) { out[2 * count] = a; out[2 * count + 1] = i; count++; }
+    else break;
+    end = i;
+  }
+  return count;
+}
+
 // Fraction of a window during which a band's envelope exceeds half its own peak.
 // Separates a continuous rhythm (propofol alpha) from an episodic one (spindles).
 function sustain(sig, lo, hi, fs = FS) {
@@ -373,6 +489,8 @@ function sustain(sig, lo, hi, fs = FS) {
 // AR1/AR2/AR5 (Berger-Estilita 2026): EMG, electrode movement, electrical
 // noise, eye movements; technical vs physiological.
 // Levels are 0..1. Frontal channels see EMG and eye movement far more.
+const EMG_F = [], EMG_P = [];
+for (let k = 0; k < 64; k++) { EMG_F.push(20 + (k + hash(k * 5.3 + 2)) * 38 / 64); EMG_P.push(hash(k * 17) * 6.283); }
 function artefact(t, art, ch, st) {
   if (!art) return 0;
   let v = 0;
@@ -384,11 +502,13 @@ function artefact(t, art, ch, st) {
   if (art.emg) {
     const burst = 0.45 + 0.55 * vnoise(41, t * 1.3);
     let e = 0;
-    for (let k = 0; k < 9; k++) {
-      const f = 21 + k * 4.3;
-      e += Math.sin(2 * Math.PI * f * t + hash(k * 17) * 6.283) / Math.sqrt(9);
+    // Muscle is broadband. 64 partials at uneven spacings from 20 to 58 Hz fill the
+    // top of the spectrogram; nine at even spacings drew nine ruled lines across it.
+    for (let k = 0; k < 64; k++) {
+      e += Math.sin(2 * Math.PI * EMG_F[k] * t + EMG_P[k]) / Math.sqrt(64);
     }
-    v += e * 46 * art.emg * burst * front;
+    // scaled with the rhythms, so muscle keeps the share of the record it had
+    v += e * 46 * NB_GAIN * art.emg * burst * front;
   }
 
   // Mains interference: a single narrow line. TECHNICAL.
@@ -480,6 +600,7 @@ function caseState(p) {
       { f: 21.5, amp: m("beta"), topo: "front", mode: "sustained", band: "beta" },
     ],
     noise: 2.0,
+    bg: 0.15 + (1 - 0.15) * m("slow") / 32,
     emg: m("emg"),
   };
 }
@@ -514,10 +635,10 @@ const COMBOS = {
     comps: [
       { f: 0.85, amp: 30, topo: "flat", mode: "sustained", band: "slow", shape: "slow" },
       { f: 2.3, amp: 13, topo: "flat", mode: "sustained", band: "delta" },
-      { f: 10.2, amp: 13, topo: "front", mode: "sustained", band: "alpha" },
+      { f: 10.2, amp: 13, topo: "front", mode: "sustained", band: "alpha", bw: 2.0 },
       { f: 13.0, amp: 12, topo: "front", mode: "spindle", band: "sigma" },
     ],
-    noise: 2.0, ageAlpha: true, ageSlow: true,
+    noise: 2.0, bg: 0.35, ageAlpha: true, ageSlow: true,
   },
   "sevoflurane+n2o": {
     label: "Sevoflurane + nitrous oxide",
@@ -549,6 +670,8 @@ const COMBOS = {
    ========================================================================== */
 
 const gauss = (u, c, w) => Math.exp(-(((u - c) / w) ** 2));
+// a pointed peak, steeper on the way up than on the way down
+const peak = (u, c, wl, wr) => Math.exp(-Math.pow(Math.abs(u - c) / (u < c ? wl : wr), 1.4));
 
 const TRANSIENTS = {
   kcomplex: {
@@ -572,7 +695,22 @@ const TRANSIENTS = {
     note: "One cycle of the slow-delta rhythm, alone. The figure measured here is the DOWN-STATE, not the whole cycle — Guay 2025 gives down-states of 0.25 to 2 s. The down-state is sharper than the up-state, and that asymmetry is physiology rather than rendering.",
     f: (u) => -1.0 * gauss(u, 0.32, 0.135) + 0.55 * gauss(u, 0.72, 0.20),
   },
+  spike: {
+    label: "Spike", dur: 0.05, amp: 140, topo: "flat", sourced: true, measures: "width", epi: true,
+    note: "One pointed wave that stands out from the record around it and lasts under 70 ms at its base. A slower wave often follows it. Width is the criterion: from 70 to 200 ms the same shape is called a sharp wave (ACNS 2021).",
+    f: (u) => -peak(u, 0.18, 0.048, 0.072) + 0.15 * gauss(u, 0.33, 0.05) - 0.38 * gauss(u, 0.62, 0.165),
+  },
 };
+
+// The shape of an element at time dt into its window. Its two ends are eased to zero over
+// the first and last twentieth of the window, so no element starts or stops with a step.
+function elementShape(spec, dt) {
+  const u = dt / spec.window;
+  if (u < 0 || u > 1) return 0;
+  const e = Math.min(1, u / 0.05, (1 - u) / 0.05);
+  const raw = spec.osc ? Math.sin(2 * Math.PI * spec.osc * dt) * spec.env(u) : spec.f(u);
+  return raw * e * e * (3 - 2 * e);
+}
 
 // Each shape is time-scaled so that its measured 20%-of-peak span equals the
 // duration it declares. Computed once at load.
@@ -584,12 +722,9 @@ function solveWindow(spec) {
     const n = Math.round((spec.window + 2 * pad) * FSX);
     const v = new Float64Array(n);
     for (let i = 0; i < n; i++) {
-      const dt = i / FSX - pad;
-      const u = dt / spec.window;
-      if (u < 0 || u > 1) continue;
-      v[i] = (spec.osc ? Math.sin(2 * Math.PI * spec.osc * dt) * spec.env(u) : spec.f(u)) * spec.amp;
+      v[i] = elementShape(spec, i / FSX - pad) * spec.amp;
     }
-    const m = measureTransient(v, FSX);
+    const m = measureTransient(v, FSX, !!spec.measures);
     if (!m.dur) break;
     const err = (m.dur - spec.dur) / spec.dur;
     if (Math.abs(err) < 0.005) break;
@@ -599,10 +734,7 @@ function solveWindow(spec) {
 for (const k of Object.keys(TRANSIENTS)) solveWindow(TRANSIENTS[k]);
 
 function transientAt(spec, dt, ch, scale = 1) {
-  const u = dt / spec.window;
-  if (u < 0 || u > 1) return 0;
-  const shape = spec.osc ? Math.sin(2 * Math.PI * spec.osc * dt) * spec.env(u) : spec.f(u);
-  return shape * spec.amp * scale * chGain(spec.topo, ch);
+  return elementShape(spec, dt) * spec.amp * scale * chGain(spec.topo, ch);
 }
 
 // One named element, repeating at `period` seconds on whatever is running.
@@ -614,13 +746,80 @@ function transient(t, cfg, ch) {
   return transientAt(spec, t - (idx * period + period * 0.3), ch);
 }
 
+// When the newest element that is whole at time t began. An element is measured once,
+// when all of it is on the record, and its width is drawn on the trace from here.
+// It holds for an element shorter than 0.7 of its period, as every one here is.
+function elementStart(t, cfg) {
+  const spec = cfg.transient && TRANSIENTS[cfg.transient.kind];
+  if (!spec) return NaN;
+  const period = cfg.transient.period ?? 3.0;
+  let k = Math.floor(t / period);
+  if (k * period + period * 0.3 + spec.window > t) k--;
+  return k * period + period * 0.3;            // worked out the same way each time, so one element has one answer
+}
+
 // NREM 2 carries K-complexes. The flag sat on the state object from the first
 // build and nothing ever read it.
 function stateTransient(t, st, ch) {
   if (!st.kcomplex) return 0;
   const K = TRANSIENTS.kcomplex;
   const idx = Math.floor(t / 7.0);
-  return transientAt(K, t - (idx * 7.0 + hash(idx * 2.9) * 4.5), ch, 0.60);
+  // placed by its sharp phase, 0.3153 s into the slot as it was when the element was 0.1 s shorter
+  const at = idx * 7.0 + hash(idx * 2.9) * 4.5 + 0.3153;
+  return transientAt(K, t - (at - 0.26 * K.window), ch, 0.60);
+}
+
+/* ==========================================================================
+   v31: epileptiform discharges on a running record (cfg.epi).
+
+   Three patterns, after the grouping of Chao 2023 (Br J Anaesth 130:e18):
+   single discharges, repeating discharges, and a seizure. The spike is the
+   element above. Its width and size, and the half-second interval of the
+   repeating pattern, were measured on published forehead traces (Schultz 2012,
+   Kreuzer 2014, Gibert 2012). The seizure is drawn to the ACNS 2021 definition
+   (Hirsch 2021): discharges faster than 2.5 a second for at least 10 s, here
+   also slowing by more than two steps of 0.5 Hz. No recording was copied.
+   ========================================================================== */
+
+const EPI = {
+  sporadic: { label: "Now and then", title: "spikes now and then", every: 4.6, sourced: true,
+    note: "Single spikes at no fixed interval, a few seconds apart, on a sevoflurane record." },
+  periodic: { label: "Repeating", title: "repeating spikes", every: 0.5, sourced: true,
+    note: "The same spike at a nearly even interval, about two a second, with a gap of plain record between one and the next." },
+  seizure: { label: "Seizure", title: "seizure", cycle: 36, start: 8, cycles: 56, f0: 5.2, f1: 2.7, sourced: false,
+    note: "Spikes that start fast and small, then slow and grow over about 14 seconds, and stop. Drawn from the published definition of a seizure on the EEG. No recording was copied." },
+};
+EPI.seizure.secs = EPI.seizure.cycles / ((EPI.seizure.f0 + EPI.seizure.f1) / 2);
+// The seizure comes round every 36 s. Its clock starts when the pattern is chosen (the
+// app sets it), so a learner who arrives sees it begin eight seconds later. 0 elsewhere.
+let epiAt = 0;
+function setEpiAt(t) { epiAt = t; }
+
+function discharge(t, cfg, ch) {
+  const kind = cfg.epi;
+  if (!kind || !EPI[kind]) return 0;
+  const S = TRANSIENTS.spike;
+  if (kind === 'sporadic') {
+    // one spike in each stretch of 4.6 s, placed anywhere inside it
+    const p = EPI.sporadic.every, idx = Math.floor(t / p);
+    return transientAt(S, t - (idx * p + hash(idx * 3.7 + 11) * (p - 0.6)), ch, 0.8 + 0.25 * hash(idx * 7.3 + 2));
+  }
+  if (kind === 'periodic') {
+    // nearly regular: each one up to 40 ms late, and a little larger or smaller than the last
+    const p = EPI.periodic.every, idx = Math.floor(t / p);
+    let v = 0;
+    for (const k of [idx - 1, idx]) v += transientAt(S, t - (k * p + 0.04 * hash(k * 5.9 + 4)), ch, 0.8 + 0.25 * hash(k * 2.3 + 8));
+    return v;
+  }
+  // seizure: one every 36 s from its clock. Frequency falls evenly from f0 to f1, so the count of
+  // discharges is the area under that line; each discharge fills its own cycle, with
+  // no gap before the next, and the first five seconds grow.
+  const z = EPI.seizure, tau = ((((t - epiAt) % z.cycle) + z.cycle) % z.cycle) - z.start;
+  if (tau < 0 || tau >= z.secs) return 0;
+  const ph = z.f0 * tau + (z.f1 - z.f0) * tau * tau / (2 * z.secs);
+  const k = Math.floor(ph), u = ph - k;
+  const grow = 0.35 + 0.65 * Math.min(1, tau / 5);
+  return S.f(u) * S.amp * grow * (0.9 + 0.15 * hash(k * 4.3 + 6)) * chGain(S.topo, ch);
 }
 
 // Measure an element back out of a record: peak amplitude, and the duration of
@@ -636,16 +835,36 @@ function envelope(sig, fs = FS, win = 0.05) {
   return out;
 }
 
-function measureTransient(sig, fs = FS) {
-  const env = envelope(sig, fs);
+// v31: the span is read on the signal itself. The envelope only joins the phases of
+// one element (a K-complex goes down and then up); it reaches 0.05 s past each end,
+// and counting that reach made every element 0.1 s shorter on screen than it declared.
+// With `lobe` set, only the largest single excursion is measured: a slow wave's
+// down-state, or a spike without the slower wave that follows it.
+function measureTransient(sig, fs = FS, lobe = false) {
+  const n = sig.length;
   let pk = 0, pi = 0;
-  for (let i = 0; i < env.length; i++) if (env[i] > pk) { pk = env[i]; pi = i; }
-  if (pk < 8) return { amp: 0, dur: 0, peakAt: 0 };
+  for (let i = 0; i < n; i++) { const m = Math.abs(sig[i]); if (m > pk) { pk = m; pi = i; } }
+  if (pk < 8) return { amp: 0, dur: 0, peakAt: 0, from: 0, to: 0 };
   const thr = 0.2 * pk;
   let a = pi, b = pi;
-  while (a > 0 && env[a] > thr) a--;
-  while (b < env.length - 1 && env[b] > thr) b++;
-  return { amp: pk, dur: (b - a) / fs, peakAt: pi / fs };
+  if (lobe) {
+    const sg = Math.sign(sig[pi]);
+    while (a > 0 && sig[a - 1] * sg > thr) a--;
+    while (b < n - 1 && sig[b + 1] * sg > thr) b++;
+  } else {
+    const env = envelope(sig, fs);
+    let lo = pi, hi = pi;
+    while (lo > 0 && env[lo] > thr) lo--;
+    while (hi < n - 1 && env[hi] > thr) hi++;
+    a = lo; while (a < pi && Math.abs(sig[a]) <= thr) a++;
+    b = hi; while (b > pi && Math.abs(sig[b]) <= thr) b--;
+  }
+  // the two ends, placed between samples where the signal crosses the threshold
+  const cross = (i, j) => { const x = Math.abs(sig[i]), y = Math.abs(sig[j]); return x === y ? 0 : (x - thr) / (x - y); };
+  const x0 = a > 0 ? a - cross(a, a - 1) : a;
+  const x1 = b < n - 1 ? b + cross(b, b + 1) : b;
+  // `from` and `to` are the two ends in seconds from the first sample
+  return { amp: pk, dur: (x1 - x0) / fs, peakAt: pi / fs, from: x0 / fs, to: x1 / fs };
 }
 
 /* ==========================================================================
@@ -675,7 +894,7 @@ const BAND_DEMO = {
 for (const k of Object.keys(BAND_DEMO)) {
   const b = BAND_DEMO[k];
   b.comps = [{ f: b.f, amp: b.amp * 1.25, topo: "flat", mode: "waxing", band: b.band, shape: b.shape }];
-  b.noise = 0.45;
+  b.noise = 0.45; b.bg = 0;
 }
 
 /* ---- analysis constants used by the display ------------------------------
@@ -794,6 +1013,12 @@ const REFS = {
     doi: "",
     note: "Both citations are now complete. Neither primary text is held here, so nothing in this programme should rest on either without reading them first.",
   },
+  vitaldb: {
+    s: "VitalDB · Lee 2022", ok: true,
+    full: "Lee HC, Park Y, Yoon SB, Yang SM, Park D, Jung CW. VitalDB, a high-fidelity multi-parameter vital signs database in surgical patients. Sci Data 2022;9:279. An open dataset of 6,388 surgical cases, with the forehead EEG of a BIS monitor at 128 samples a second. The recordings in Real records are stretches of 60 or 90 seconds cut from nine of those cases: 17, 818, 2038, 2182, 2601, 2949, 4609, 4889 and 5918.",
+    doi: "10.1038/s41597-022-01411-5",
+    note: "Used under the Creative Commons Attribution 4.0 licence, which the recordings keep. Changes made here: each stretch is cut to length, centred on zero, joined end to start so that it repeats, and stored to the nearest quarter, half or whole microvolt. Age, drug levels, BIS and suppression ratio are the dataset's own. The dataset is anonymised. The background activity of the drawn states takes its shape and size from the spectra of twelve maintenance recordings in the same dataset.",
+  },
   convention: {
     s: "Display convention", ok: false,
     full: "Clinical EEG is traditionally displayed with negative deflections upward, and channel labels name a derivation — the difference between two electrodes — rather than a location.",
@@ -805,6 +1030,54 @@ const REFS = {
     full: "Morphology built from the single-agent signatures rather than measured for the combination itself.",
     doi: "",
     note: "Not a literature finding. Use it to teach the principle, not the picture.",
+  },
+  acns21: {
+    s: "ACNS 2021", ok: true,
+    full: "Hirsch, Fong, Leitinger, LaRoche, Beniczky, Abend, Lee, Wusthoff, Hahn, Westover and 20 others. American Clinical Neurophysiology Society's Standardized Critical Care EEG Terminology: 2021 version. J Clin Neurophysiol 2021;38(1):1-29. The standard definitions of a spike, a sharp wave, periodic discharges, a burst and an electrographic seizure.",
+    doi: "10.1097/WNP.0000000000000806",
+    note: "Written for critical care recordings with a full set of scalp electrodes. This programme applies its definitions to a single forehead channel, which the authors did not have in mind.",
+  },
+  chao23: {
+    s: "Chao 2023", ok: true,
+    full: "Chao, Tam, Ferrera, Ivenitsky, Gizzo, Schwartz, Legatt, Yozawitz, Lo, Li, Shinnar. Epileptiform discharges, electrographic seizures, and electroclinical seizures during paediatric sevoflurane anaesthesia: a systematic review and proposal for standard definitions. Br J Anaesth 2023;130(1):e18-e21. A systematic review published as a letter: 13 studies, 621 children, 192 with an abnormal EEG pattern (30.9%, 95% CI 27.3 to 34.5). Source of the three groups used in Spikes and seizures.",
+    doi: "10.1016/j.bja.2022.09.021",
+    note: "Eight of its 13 studies used fewer than eight EEG channels, and the review says the clinical significance of these patterns is unclear.",
+  },
+  schultz12: {
+    s: "Schultz 2012", ok: true,
+    full: "Schultz B, Otto C, Schultz A, Osthaus WA, Krauss T, Dieck T, Sander B, Rahe-Meyer N, Raymondos K. Incidence of epileptiform EEG activity in children during mask induction of anaesthesia with brief administration of 8% sevoflurane. PLoS One 2012;7(7):e40903. 70 children aged 7 to 96 months, premedicated with midazolam and recorded from the forehead; 14 (20%) had epileptiform patterns, none with motor signs.",
+    doi: "10.1371/journal.pone.0040903",
+    note: "The width, size and spacing of the drawn spikes were measured for this programme on the example traces printed in this paper, in Kreuzer 2014 and in Gibert 2012. The authors do not state them as figures.",
+  },
+  kreuzer14: {
+    s: "Kreuzer 2014", ok: true,
+    full: "Kreuzer I, Osthaus WA, Schultz A, Schultz B. Influence of the sevoflurane concentration on the occurrence of epileptiform EEG patterns. PLoS One 2014;9(2):e89191. 100 children recorded from the forehead; these patterns appeared in 38 of 50 induced with 8% sevoflurane and in 26 of 50 induced with 6%.",
+    doi: "10.1371/journal.pone.0089191",
+    note: "One of the three papers whose printed traces were measured for the drawn spikes.",
+  },
+  gibert12: {
+    s: "Gibert 2012", ok: false,
+    full: "Gibert S, Sabourdin N, Louvet N, Moutard ML, Piat V, Guye ML, Rigouzzo A, Constant I. Epileptogenic effect of sevoflurane: determination of the minimal alveolar concentration of sevoflurane associated with major epileptoid signs in children. Anesthesiology 2012;117(6):1253-61. 79 children aged 3 to 11 years, recorded from the forehead with a two-channel BIS monitor.",
+    doi: "10.1097/ALN.0b013e318273e272",
+    note: "Abstract and figures seen, full text not read. Used here only for the size and spacing of the spikes on its printed traces.",
+  },
+  miao22: {
+    s: "Miao 2022", ok: false,
+    full: "Miao M, Han Y, Zhang Y, Xu Y, Zhang L, Yang Y, Sun M, Zhang J. Epileptiform EEG discharges during sevoflurane anesthesia in children: a meta-analysis. Clin Neurophysiol 2022;143:48-55. 11 studies, 448 children; pooled incidence 38.1% (95% CI 19.1 to 59.2).",
+    doi: "10.1016/j.clinph.2022.08.019",
+    note: "Abstract only. The figures quoted in Spikes and seizures are the abstract's, and the full text should be read before more is taught from it.",
+  },
+  thomas20: {
+    s: "Thomas 2020", ok: true,
+    full: "Thomas E, Martin F, Pollard B. Delayed recovery of consciousness after general anaesthesia. BJA Educ 2020;20(5):173-179. A review of why a patient may not wake after an anaesthetic. Its table of rare causes includes seizures, with non-convulsive status epilepticus among them.",
+    doi: "10.1016/j.bjae.2020.01.007",
+    note: "The article says the link to anaesthesia rests on a small number of case reports, and it takes its account of non-convulsive status from an earlier review (Carter and Adapa 2015).",
+  },
+  drawn: {
+    s: "This programme's drawing", ok: false,
+    full: "A statement about how a drawn record behaves on this programme's own displays, checked by measurement on the drawing.",
+    doi: "",
+    note: "Not a literature finding. It shows how a spectrogram treats sharp waves, and a real monitor filters and scales its signal in its own way.",
   },
 };
 
@@ -828,7 +1101,7 @@ const FRAMEWORK = [
     ["RW4", "Identify and explain fundamental raw EEG patterns", 2, "04, 06–08"],
     ["RW5", "Transition from wakefulness to deep anaesthesia: amplitude and peak frequency", 2, "10, 11"],
     ["RW7", "Raw EEG across induction, maintenance and emergence, including baseline", 2, "10"],
-    ["RW11", "Recognise and differentiate spike and burst suppression patterns", 1, "11 — burst suppression only, not spikes"],
+    ["RW11", "Recognise and differentiate spike and burst suppression patterns", 2, "11, 16"],
     ["RW12", "Identify raw EEG changes with different anaesthetic agents", 2, "08, 09"],
     ["RW13", "Feasibility of staging anaesthesia on raw EEG: awake, alpha-delta, burst suppression", 2, "06, 08, 11"],
   ]],
@@ -869,8 +1142,8 @@ const FRAMEWORK = [
     ["AM3", "Communicate EEG findings to the team to inform decisions", 2, "14"],
   ]],
   ["Basic", "Clinical immersion", [
-    ["CI1", "Clinical immersion, including video-based scenarios of real EEG", 0, "Needs real recordings"],
-    ["CI2", "Use video and pictures from real clinical scenarios", 0, "Needs real recordings"],
+    ["CI1", "Clinical immersion, including video-based scenarios of real EEG", 1, "15: short real recordings, not whole cases or video"],
+    ["CI2", "Use video and pictures from real clinical scenarios", 1, "15: real recordings with the monitor's own figures"],
     ["CI5", "Use quizzes to reinforce learning", 2, "Drill mode"],
   ]],
   ["Basic", "Continuous professional learning", [
@@ -879,7 +1152,7 @@ const FRAMEWORK = [
     ["PL4", "Establish continuing update sessions", 0, "Departmental, not an app feature"],
   ]],
   ["Advanced", "Advanced EEG concepts", [
-    ["AC7", "Identify epileptiform activity", 0, "Not modelled"],
+    ["AC7", "Identify epileptiform activity", 1, "16: drawn spikes and a drawn seizure on a forehead channel, not real records"],
   ]],
   ["Advanced", "In-depth analysis of EEG patterns", [
     ["AN1", "Define spindle characteristics: frequency, amplitude, typical locations", 2, "06, 08"],
@@ -978,9 +1251,9 @@ const MODULES = [
       { t: "This module comes before everything that teaches you to read the display, on purpose. Everything after it teaches you to read the display, and you cannot do that safely until you can tell which parts of it are not the patient's brain.", r: "esaic", cfg: { state: "propofol", art: {} }, ctrl: "art", look: "Turn each artefact on one at a time and watch what it does to the DSA and to the quality reading." },
       { t: "Frontalis EMG is physiological, and it is the commonest contaminant of a forehead montage. It loads the high frequencies and inflates every index built on them.", r: "guay", cfg: { state: "propofol", art: { emg: 0.55 } }, ctrl: "art", look: "The top of the DSA lights up while the slow-delta and alpha underneath have not changed at all." },
       { t: "Give a relaxant and the EMG goes. The index moves. The brain did not.", r: "guay", cfg: { state: "propofol", art: { emg: 0.55 } }, ctrl: "art", look: "Drag EMG from 55 per cent to zero and watch SEF95 fall without touching the drug." },
-      { t: "Mains interference is technical: one narrow line at 50 or 60 Hz depending on where you are. It is the easiest artefact to identify and the easiest to filter.", r: "guay", cfg: { state: "propofol", art: { mains: 0.6, mainsHz: 50 } }, ctrl: "art", look: "A single horizontal line, perfectly straight, at one frequency. Nothing physiological looks like that." },
+      { t: "Mains interference is technical: one narrow line at 50 or 60 Hz depending on where you are. It is the easiest artefact to identify and the easiest to filter.", r: "guay", cfg: { state: "propofol", art: { mains: 0.6, mainsHz: 50 } }, ctrl: "art", look: "Mains shows on the trace as a fast, even ripple that thickens the whole line, and the quality figure falls. The line itself is above the 40 Hz top of this spectrogram, so it does not appear there." },
       { t: "Blinks and eye movement are physiological, large, slow and frontal. They can be mistaken for slow-wave activity by anyone reading amplitude alone.", r: "guay", cfg: { state: "propofol", art: { eye: 0.7 } }, ctrl: "art", look: "Big, brief, stereotyped, and repeating. Real slow waves are none of those things." },
-      { t: "Electrode pop and movement are technical: abrupt steps with a decay, often with baseline drift. Amplitude far beyond anything cortex produces is the tell.", r: "guay", cfg: { state: "propofol", art: { pop: 0.7 } }, ctrl: "art", look: "Excursions past 150 µV. No anaesthetised cortex does that." },
+      { t: "Electrode pop and movement are technical: abrupt steps with a decay, often with baseline drift. Amplitude far beyond anything cortex produces is the tell.", r: "guay", cfg: { state: "propofol", art: { pop: 0.7 } }, ctrl: "art", look: "Excursions past 150 µV. No anaesthetised adult cortex does that." },
       { t: "The rule for all four: technical artefacts have shapes physiology cannot make. Physiological artefacts come from muscle and eye, not cortex, and have their own topography.", r: "esaic", cfg: { state: "propofol", art: { emg: 0.3, mains: 0.3, eye: 0.4, pop: 0.3 } }, ctrl: "art", look: "All four at once. This is a record you should refuse to interpret." },
       { t: "The signal quality figure here is illustrative and transparent. Commercial SQI algorithms are proprietary, so treat the number on your own monitor as a flag, not a measurement.", r: "guay", cfg: { state: "propofol", art: { emg: 0.4 } }, ctrl: "art", look: "Quality falls as artefact rises. What it will not tell you is which artefact." },
     ],
@@ -1048,7 +1321,7 @@ const MODULES = [
       { t: "At induction, beta activity rises before it falls. Paradoxical excitation is a drug effect, not the patient lightening.", r: "purdon15", cfg: { casePos: 0.11 }, ctrl: "case", look: "The DSA brightens in the beta band, then collapses downward as consciousness goes." },
       { t: "Loss of consciousness: beta collapses into slow-delta and the frontal alpha begins to build. The alpha arrives after the slow waves, not with them.", r: "purdon15", cfg: { casePos: 0.21 }, ctrl: "case", look: "Watch the order. Slow-delta first, then the stripe." },
       { t: "Maintenance at surgical depth: slow-delta with a continuous frontal alpha. This is the picture the rest of the case is judged against.", r: "guay", cfg: { casePos: 0.34 }, ctrl: "case", look: "Note the amplitude. This is a young adult." },
-      { t: "At incision the alpha drops out. Consider inadequate antinociception before lightening: the slow-delta has barely moved. In children a noxious stimulus RAISES delta as well — cannulation evoked a 34 per cent rise in delta without any heart-rate change. The EEG alone does not settle which it is.", r: "guay", cfg: { casePos: 0.52 }, ctrl: "case", look: "Alpha at 3 per cent of maintenance while slow-delta holds at two thirds. Lightening does not look like that." },
+      { t: "At incision the alpha drops out. Consider inadequate antinociception before lightening: the slow-delta has barely moved. In children a noxious stimulus RAISES delta as well — cannulation evoked a 34 per cent rise in delta without any heart-rate change. The EEG alone does not settle which it is.", r: "guay", cfg: { casePos: 0.52 }, ctrl: "case", look: "Alpha at about 7 per cent of maintenance while slow-delta holds at two thirds. Lightening does not look like that." },
       { t: "If the alpha returns after analgesia without touching the hypnotic, that supports the nociceptive reading. It is one input, weighed with the haemodynamics, the stimulus and the timing — not a test that settles the question on its own.", r: "guay", cfg: { casePos: 0.64 }, ctrl: "case", look: "Scrub back and forth across incision and analgesia a few times." },
       { t: "Emergence runs the film backwards but not symmetrically: slow-delta recedes, theta appears, the alpha weakens, and EMG returns with the muscles.", r: "purdon15", cfg: { casePos: 0.8 }, ctrl: "case", look: "The high frequencies at the end are partly muscle, not cortex waking up." },
       { t: "This emergence is idealised — a clean reversal. Real emergences are where the mess is: agitation, prolonged burst suppression in the frail, and trajectories that do not run backwards. None of that is modelled here, and you should say so when you teach from it.", r: "esaic", cfg: { casePos: 0.88 }, ctrl: "case", look: "Take the sequence as the skeleton, and bring the complications from your own cases." },
@@ -1119,6 +1392,46 @@ const MODULES = [
     ],
     prompt: "Ask the group: take the last EEG finding any of you acted on. Say it back in four parts — see, mean, doing, need.",
   },
+  {
+    n: "15", id: "real", title: "Real records", mins: 7,
+    codes: ["CI1", "CI2"],
+    aim: "See the signatures you have learned in recordings from real patients, and see what a drawing leaves out.",
+    points: [
+      { t: "Everything before this module was drawn. These are recordings from real patients in an open research database, and each one is a short stretch that repeats.", r: "vitaldb", cfg: { rec: "c4609", real: true, state: "propofol", age: 20, scale: 300 }, ctrl: "real", look: "This is a woman of 20 on propofol. BIS and SR under the picture are the monitor's own figures, recorded with the trace, and the switch shows the drawn version of the same state." },
+      { t: "Her propofol is steady at 3.0 µg/ml at the effect site. The slow waves along the bottom and the alpha band near 11 Hz are the two things the drawings taught you to find, and both are here.", r: "vitaldb", cfg: { rec: "c4609", real: true, state: "propofol", age: 20, scale: 300 }, ctrl: "real", look: "Watch the alpha band thicken and thin from second to second. Then use the switch: the drawn band does the same, with less activity around it." },
+      { t: "This woman is 73 and her propofol is steady at 2.7 µg/ml. Her monitor reads a BIS near 42, close to the last patient, yet her alpha band is faint and her whole record is smaller.", r: "vitaldb", cfg: { rec: "c2038", real: true, state: "propofol", age: 73, scale: 300 }, ctrl: "real", look: "The slow waves are still there, and the alpha band that was clear at 20 is hard to find at 73. Age changes the picture covered this with drawings." },
+      { t: "This man of 40 is on sevoflurane at an end-tidal 1.8 per cent. The slow waves and the alpha band are here again, and the space between them holds more activity than it did on propofol.", r: "vitaldb", cfg: { rec: "c5918", real: true, state: "sevoflurane", age: 40, scale: 300 }, ctrl: "real", look: "Look between 4 and 8 Hz. This is the theta that the drawn sevoflurane shows as a stripe, and on a real record it is a faint fill." },
+      { t: "This woman of 29 is also on sevoflurane, at an end-tidal 2.0 per cent. Her picture is close to the propofol recordings, because the two drugs share the slow waves and the alpha band.", r: "vitaldb", cfg: { rec: "c2182", real: true, state: "sevoflurane", age: 29, scale: 300 }, ctrl: "real", look: "Read the depth from the picture and take the name of the drug from the anaesthetic machine. On these recordings the two drugs are hard to tell apart." },
+      { t: "This man of 76 is in burst suppression on propofol at 3.0 µg/ml. Bursts of activity alternate with flat stretches, and the monitor's suppression ratio, SR, stays near 57, so more than half of the last minute was flat.", r: "vitaldb", cfg: { rec: "c2949", real: true, state: "propofol", age: 76, bsr: 0.55 }, ctrl: "real", look: "On the spectrogram each flat stretch is a dark gap between columns of colour. The drawn version has shorter bursts and shorter gaps, so its gaps show less." },
+      { t: "This man of 68 is in burst suppression with his propofol near 1.7 µg/ml. That is about half the level the first patient had, and she showed no suppression at all.", r: "vitaldb", cfg: { rec: "c818", real: true, state: "propofol", age: 68, bsr: 0.4 }, ctrl: "real", look: "His monitor reads SR near 39 and BIS near 26. A low figure on the pump does not rule out a deep picture." },
+      { t: "Burst suppression happens on sevoflurane too. This man of 71 has an end-tidal of 2.9 per cent, and his suppression ratio moves between 33 and 64 over this stretch.", r: "vitaldb", cfg: { rec: "c2601", real: true, state: "sevoflurane", age: 71, bsr: 0.5 }, ctrl: "real", look: "The pattern matches the propofol recordings. Burst suppression does not tell you which drug caused it." },
+      { t: "Real records are less tidy than drawings: amplitude differs from patient to patient and more activity fills the space between the bands. The slow waves, the alpha band and the flat stretches are still the things you learned to find.", r: "vitaldb", cfg: { rec: "c4609", real: true, state: "propofol", age: 20, scale: 300 }, ctrl: "real", look: "This module has no awake or induction recording, so those two states stay drawn." },
+    ],
+    prompt: "Ask the group: which of these recordings would you have recognised without the caption, and what on the picture would you have used?",
+  },
+  {
+    n: "16", id: "spikes", title: "Spikes and seizures", mins: 10,
+    codes: ["RW11", "AC7"],
+    aim: "Recognise a spike, repeating spikes and a seizure on a drawn record, and know what a forehead strip can miss.",
+    points: [
+      { t: "A spike is one pointed wave that stands out from the record around it. It lasts under 70 ms at its base, so on screen it is a thin point, and a slower wave often follows it.", r: "acns21", cfg: { state: "quiet", transient: { kind: "spike", period: 3.0 }, window: 4, scale: 300 }, ctrl: "epi", look: "Read the two numbers beside the trace. This spike lasts about 50 ms and peaks near 130 µV." },
+      { t: "Width separates a spike from the elements in Wave morphology and nomenclature. The vertex sharp wave lasts about 140 ms and the K-complex about 900 ms, and both belong to normal sleep.", r: "acns21", cfg: { state: "quiet", transient: { kind: "vertex", period: 3.0 }, window: 4, scale: 300 }, ctrl: "element", look: "This is the vertex sharp wave again. From 70 to 200 ms the name is sharp wave, and under 70 ms it is spike." },
+      { t: "The published examples come from children breathing sevoflurane for induction, recorded from the forehead as your monitor records. This drawing is a child of five on sevoflurane with a single spike every few seconds.", r: "schultz12", cfg: { state: "sevoflurane", age: 5, epi: "sporadic", window: 8, scale: 400 }, ctrl: "epi", look: "Wait for one. It is taller and thinner than the waves around it, a slower wave follows it, and the gaps between spikes are uneven." },
+      { t: "Repeating spikes come at a nearly even interval, with plain record between one and the next. On the published forehead traces they come about every half second.", r: "schultz12", cfg: { state: "sevoflurane", age: 5, epi: "periodic", window: 8, scale: 400 }, ctrl: "epi", look: "Count them across the trace: about two a second, each one standing apart from the next." },
+      { t: "A spike holds every frequency at once. Repeating spikes therefore brighten the whole spectrogram and lift the spectral edge while the anaesthetic stays the same.", r: "drawn", cfg: { state: "sevoflurane", age: 5, epi: "periodic", window: 8, scale: 400 }, ctrl: "epi", look: "SEF95 reads about 14 Hz with the spikes. Tap None and it returns to about 10 Hz." },
+      { t: "A seizure on the EEG has a definition with numbers in it: discharges averaging more than 2.5 a second for at least 10 seconds, or any pattern that evolves for at least 10 seconds.", r: "acns21", cfg: { state: "sevoflurane", age: 5, epi: "seizure", window: 10, scale: 400 }, ctrl: "epi", look: "It begins about eight seconds after you arrive and returns every 36 seconds. The spikes start fast and small, slow and grow for about 14 seconds, then stop. It is drawn from the definition, and no recording was copied." },
+      { t: "Evolving means a steady change in rate, shape or place. This seizure evolves in rate: its spikes slow from about five a second to about three.", r: "acns21", cfg: { state: "sevoflurane", age: 5, epi: "seizure", window: 10, scale: 400 }, ctrl: "epi", look: "On the spectrogram it is a ladder of bright bands sliding downward. The lowest band is the rate of the spikes and the others are multiples of it." },
+      { t: "These patterns are common in children under sevoflurane and seizures are rare. A review of 13 studies found an abnormal EEG pattern in 192 of 621 children and lists two seizures, and it calls their clinical importance unclear.", r: "chao23", cfg: { state: "sevoflurane", age: 5, epi: "sporadic", window: 8, scale: 400 }, ctrl: "epi", look: "Tap through the patterns. The seizure is the rare one." },
+      { t: "They are seen more often at high concentrations. In a meta-analysis of 11 studies and 448 children, discharges appeared in 1.7 per cent of children whose induction began at a low sevoflurane concentration and in 47.7 per cent when it began high.", r: "miao22", cfg: { state: "sevoflurane", age: 5, epi: "periodic", window: 8, scale: 400 }, ctrl: "epi", look: "" },
+      { t: "Usually nothing shows on the child. In one study of 70 children induced with 8 per cent sevoflurane, 14 had these patterns and none of them moved with them.", r: "schultz12", cfg: { state: "sevoflurane", age: 5, epi: "periodic", window: 8, scale: 400 }, ctrl: "epi", look: "The trace is the only place these spikes show." },
+      { t: "Burst suppression also comes and goes on a quieter record, so it can be taken for repeating spikes. A burst lasts half a second or more and holds several waves, and a spike is a single point under 70 ms.", r: "acns21", cfg: { state: "sevoflurane", age: 5, bsr: 0.5, window: 8, scale: 400 }, ctrl: "epi", look: "Each burst here holds many waves and lasts far longer than a spike. Tap Repeating to lay the spikes over it and compare the two." },
+      { t: "With one or two channels, electrode artefact is hard to separate from true spikes. A pop jumps and takes a second or so to drift back, and a spike rises and falls within 70 ms.", r: "chao23", cfg: { state: "sevoflurane", age: 5, art: { pop: 0.7 }, window: 8, scale: 400 }, ctrl: "epi", look: "Wait for a pop: a step with a slow return and nothing after it. Tap Now and then to put spikes on the same record." },
+      { t: "Status epilepticus on the EEG is seizure activity that carries on. The definition asks for one seizure lasting ten minutes without a break, or for seizures that add up to a fifth of any hour.", r: "acns21", cfg: { state: "sevoflurane", age: 5, epi: "seizure", window: 10, scale: 400 }, ctrl: "epi", look: "The drawn seizure stops after about 14 seconds. In status this activity would carry on for ten minutes or more." },
+      { t: "With no convulsion to see, a seizure or status epilepticus is called non-convulsive, and it takes an EEG to find it. After an anaesthetic, non-convulsive status is a rare reason for a patient not waking, and it is known from a small number of case reports.", r: "thomas20", cfg: { state: "sevoflurane", age: 5, epi: "seizure", window: 10, scale: 400 }, ctrl: "epi", look: "" },
+      { t: "A forehead strip samples a small part of the head, so it can miss spikes elsewhere and cannot show how widespread a pattern is. This module teaches you to notice and describe these patterns, and diagnosing a seizure takes a full-head EEG and someone trained to read it.", r: "chao23", cfg: { state: "sevoflurane", age: 5, epi: "seizure", window: 10, scale: 400 }, ctrl: "epi", look: "" },
+    ],
+    prompt: "Ask the group: thin points appear on the trace, two a second, during a sevoflurane induction in a child. How would you describe them to a colleague, and what else could they be?",
+  },
 ];
 
 /* ===================== drill bank ========================================= */
@@ -1149,17 +1462,17 @@ const DRILLS = [
   { mod: "05", cfg: { state: "propofol", ch: 0, art: { emg: 0.7 } }, q: "Artefact or brain?", opts: ["Brain: light", "EMG", "Mains", "Eye movement"], a: "EMG",
     why: "High-frequency load across the top of the DSA with the slow-delta and alpha underneath unchanged. Physiological artefact, frontal, and it will disappear with a relaxant." },
   { mod: "05", cfg: { state: "propofol", ch: 0, art: { mains: 0.75, mainsHz: 50 } }, q: "Artefact or brain?", opts: ["Brain: gamma", "EMG", "Mains", "Electrode pop"], a: "Mains",
-    why: "One perfectly straight narrow line at a single frequency. Technical artefact — no physiological rhythm is that narrow or that stable." },
+    why: "A fast, even ripple thickens the whole trace while the spectrogram stays as it was, because the mains line is above its 40 Hz top. EMG would light up the top of the spectrogram. Mains is a technical artefact." },
   { mod: "05", cfg: { state: "propofol", ch: 0, art: { eye: 0.8 } }, q: "Artefact or brain?", opts: ["Slow waves", "Eye movement", "Mains", "Burst suppression"], a: "Eye movement",
     why: "Large, brief, stereotyped, repeating, frontal. Physiological artefact. Real slow waves are none of those things." },
   { mod: "05", cfg: { state: "propofol", ch: 0, art: { pop: 0.8 } }, q: "Artefact or brain?", opts: ["Bursts", "EMG", "Electrode pop", "Eye movement"], a: "Electrode pop",
-    why: "Abrupt steps with exponential decay and baseline drift, well past 150 µV. Technical — no anaesthetised cortex produces that amplitude." },
+    why: "Abrupt steps with exponential decay and baseline drift, well past 150 µV. Technical — no anaesthetised adult cortex produces that amplitude." },
   { mod: "11", cfg: { state: "propofol", ch: 0, bsr: 0.55 }, q: "What is the approximate burst suppression ratio?", opts: ["0", "0.2", "0.55", "0.9"], a: "0.55",
     why: "Just over half of each 0.5 s epoch falls under the 5 µV suppression criterion. Check your eye against the measured BSR." },
   { mod: "10", cfg: { casePos: 0.11 }, q: "Which phase of the case?", opts: ["Baseline", "Induction", "Maintenance", "Emergence"], a: "Induction",
     why: "Beta activation with slow-delta only beginning. Paradoxical excitation — a drug effect on the way down, not a patient lightening." },
   { mod: "10", cfg: { casePos: 0.52 }, q: "Alpha has gone. What is this?", opts: ["Lightening", "Nociception", "Deepening", "Artefact"], a: "Nociception",
-    why: "Alpha collapses to about 3 per cent of maintenance while slow-delta holds at two thirds. Lightening takes the slow-delta with it; nociception does not." },
+    why: "Alpha collapses to about 7 per cent of maintenance while slow-delta holds at two thirds. Lightening takes the slow-delta with it; nociception does not." },
   { mod: "10", cfg: { casePos: 0.8 }, q: "Which phase of the case?", opts: ["Induction", "Maintenance", "Incision", "Emergence"], a: "Emergence",
     why: "Slow-delta receding, theta appearing, the alpha weakening, and EMG returning with muscle tone." },
   { mod: "09", cfg: { combo: "propofol+remifentanil" }, q: "Propofol with which second drug?", opts: ["Remifentanil", "Ketamine", "Dexmedetomidine", "Nitrous oxide"], a: "Remifentanil",
@@ -1280,6 +1593,20 @@ const DRILLS = [
     opts: ["The dose is too high", "The patient is hypothermic", "Nothing — the record cannot name the cause", "There has been a seizure"],
     a: "Nothing — the record cannot name the cause",
     why: "The anaesthetic is the commonest cause and the first thing to check. But a discontinuous record looks the same whether it comes from drug, hypothermia, cerebral ischaemia or the period after a seizure (Sewell 2019). The EEG gives you the state, not the reason — which is why the next move is to look at the patient and not only at the vaporiser." },
+  { mod: "15", cfg: { rec: "c17", real: true, state: "propofol", age: 85, bsr: 0.6 }, q: "A real recording. What is the pattern?", opts: ["Propofol at surgical depth", "Burst suppression", "Awake", "Electrode artefact"], a: "Burst suppression",
+    why: "Bursts alternate with flat stretches, and each flat stretch shows as a dark gap on the spectrogram. The monitor's suppression ratio for this stretch is about 60." },
+  { mod: "15", cfg: { rec: "c4889", real: true, state: "propofol", age: 34 }, q: "A real propofol recording. Where is the frontal alpha?", opts: ["The heat along the bottom", "The band near 11 Hz", "The top of the spectrogram", "There is none"], a: "The band near 11 Hz",
+    why: "The heat along the bottom is slow-delta. The alpha is the separate band above it, near 11 Hz." },
+  { mod: "15", cfg: { rec: "c2038", real: true, state: "propofol", age: 73 }, q: "A real recording: a woman of 73 on propofol at surgical depth. Why is her alpha band so faint?", opts: ["Alpha fades with age", "She is waking up", "The sensor has come off", "Propofol does not produce alpha"], a: "Alpha fades with age",
+    why: "Her slow waves and a BIS near 42 fit surgical depth, so she is not waking. Frontal alpha power falls with age and can be hard to see in an older patient (Guay 2025)." },
+  { mod: "16", cfg: { state: "sevoflurane", age: 5, epi: "periodic", window: 8, scale: 400 }, q: "Thin points come about two a second, each with a slower wave after it and plain record before the next. What is this?", opts: ["Repeating spikes", "Burst suppression", "Sleep spindles", "Electrode pop"], a: "Repeating spikes",
+    why: "Each one is a single point under 70 ms, and they come at a nearly even interval of about half a second. A burst lasts half a second or more and holds several waves, and a pop is a step with a slow return." },
+  { mod: "16", cfg: { state: "sevoflurane", age: 5, epi: "seizure", window: 10, scale: 400 }, q: "Wait about eight seconds for the run of spikes. It comes faster than 2.5 a second, lasts about 14 seconds and slows as it goes. What does the definition call it?", opts: ["An electrographic seizure", "Repeating spikes", "Burst suppression", "Muscle artefact"], a: "An electrographic seizure",
+    why: "Discharges averaging more than 2.5 a second for at least 10 seconds meet the ACNS 2021 definition of an electrographic seizure, and so does a pattern that evolves for that long. This one is drawn from the definition. On a real record the diagnosis takes a full-head EEG and someone trained to read it." },
+  { mod: "16", cfg: { state: "quiet", transient: { kind: "spike", period: 3.0 }, window: 4, scale: 300 }, q: "Read the duration. Which element is this?", opts: ["Spike", "Vertex sharp wave", "K-complex", "Sleep spindle"], a: "Spike",
+    why: "It lasts about 50 ms, and under 70 ms the name is spike. From 70 to 200 ms the same shape is a sharp wave, which is where the vertex sharp wave belongs at about 140 ms." },
+  { mod: "16", cfg: { state: "sevoflurane", age: 5, bsr: 0.5, window: 8, scale: 400 }, q: "Stretches of activity alternate with flat record, and each stretch holds many waves. Spikes or bursts?", opts: ["Bursts: this is burst suppression", "Repeating spikes", "A seizure", "Spikes now and then"], a: "Bursts: this is burst suppression",
+    why: "A burst lasts half a second or more and holds several waves, with a flat stretch after it. Repeating spikes would be single points under 70 ms at a nearly even interval." },
 ];
 
 
@@ -1383,6 +1710,18 @@ const LOOKUP = [
     ],
     foot: "Suggested targets for propofol or sevoflurane in children, from a narrative review rather than a trial. No association with age was found for the measured values. Unreliable under three months.",
   },
+  {
+    id: "spikes", title: "Spikes and seizures", r: "acns21",
+    rows: [
+      ["Spike", "one pointed wave, under 70 ms at its base"],
+      ["Sharp wave", "the same shape, 70 to 200 ms"],
+      ["Repeating (periodic) spikes", "a nearly even interval with plain record between, for six cycles or more"],
+      ["Burst", "0.5 s or more, with four or more phases"],
+      ["Electrographic seizure", "more than 2.5 discharges a second for 10 s or more, or a pattern that evolves for 10 s or more"],
+      ["Electrographic status epilepticus", "a seizure for 10 minutes without a break, or seizures for a fifth of any hour"],
+    ],
+    foot: "Definitions written for full-head critical care EEG. On a forehead channel they describe what you see and cannot settle a diagnosis.",
+  },
 ];
 
 /* ---- further reading, distinct from the sources the teaching rests on ---- */
@@ -1413,7 +1752,7 @@ const FURTHER = {
 
 const REAL_RECORDS = {
   title: "Where to see real records",
-  body: "Every waveform in this programme is synthesised. It can teach you to recognise a signature and to describe what you see; it cannot teach you acquisition, and it cannot show you a real patient. That gap closes with real recordings and time at a monitor, not with more simulation.",
+  body: "Apart from the short recordings in Real records, every waveform in this programme is synthesised. It can teach you to recognise a signature and to describe what you see; it cannot teach you acquisition, and a few short recordings are not a case. That gap closes with real recordings and time at a monitor, not with more simulation.",
   links: [
     ["EEG for Anesthesia", "A free video introduction to the signal and how anaesthetics shape it.", "youtube.com/@eegforanesthesia3954"],
     ["PALNET workshops and site visits", "Small-group interpretation of real cases, and in-theatre teaching at your own institution.", "pedseeg.com"],
@@ -1427,8 +1766,89 @@ const SAME_AUTHOR = {
     ["Reading the clot", "TEG and ROTEM, one term per card, with the normal trace drawn beside the abnormal one.", "gundoc9.github.io/reading-the-clot"],
     ["Cannulation geometry", "Insertion angle, catheter length, and how far the tip reaches into the vein.", "gundoc9.github.io/cannulation-geometry"],
     ["How the AI you use works", "The words for what happens once your prompt is inside the model.", "gundoc9.github.io/how-the-ai-works"],
+    ["Everything else", "The full list of my apps, kept up to date.", "ganeshsivasankara.com/work.html"],
   ],
 };
+
+/* ===================== real recordings ====================================
+   Short stretches of forehead EEG from the VitalDB open dataset (Lee 2022,
+   CC BY 4.0), cut from the cases named in vcase. Each is stored as closed-loop
+   differences in steps of q microvolts, so it decodes with one running sum,
+   and each repeats: the join is cross-faded over an eighth of a second.
+   bis and sr are the monitor's own figures, one a second, recorded with it.
+   Nothing is fetched: the samples are in this file.                          */
+const REAL = {
+  c4609: { label: "Real record · propofol", who: "Woman, 20", dose: "propofol 3.0 µg/ml", vcase: 4609, n: 7671, q: 0.5, x0: 69,
+    bis: [44,44,44,44,45,45,46,47,47,46,46,44,44,44,44,43,43,42,42,42,42,42,42,42,43,43,43,43,44,45,46,45,46,46,46,46,44,44,43,44,44,44,45,44,44,44,45,45,45,44,44,45,45,45,44,44,45,45,45,45],
+    sr: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+    d: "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" },
+  c2038: { label: "Real record · propofol", who: "Woman, 73", dose: "propofol 2.7 µg/ml", vcase: 2038, n: 7626, q: 0.25, x0: -22,
+    bis: [41,42,42,42,42,41,42,41,41,41,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42,42],
+    sr: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+    d: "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" },
+  c5918: { label: "Real record · sevoflurane", who: "Man, 40", dose: "sevoflurane 1.8%", vcase: 5918, n: 7629, q: 0.25, x0: -7,
+    bis: [34,34,35,34,34,34,34,35,34,35,35,34,34,34,35,34,34,33,33,34,34,33,33,33,33,33,32,32,32,32,33,33,33,33,33,32,33,33,34,34,33,34,33,32,32,33,33,34,33,32,33,34,33,34,34,35,35,35,36,36],
+    sr: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+    d: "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" },
+  c2182: { label: "Real record · sevoflurane", who: "Woman, 29", dose: "sevoflurane 2.0%", vcase: 2182, n: 7660, q: 0.5, x0: -23,
+    bis: [36,35,34,34,35,35,36,37,37,37,37,37,36,36,37,37,37,38,38,39,39,38,37,36,36,36,36,36,36,36,36,35,34,34,34,34,34,35,36,36,37,37,37,36,36,36,36,36,37,38,39,39,38,38,37,38,36,37,37,37],
+    sr: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+    d: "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" },
+  c2949: { label: "Real record · burst suppression", who: "Man, 76", dose: "propofol 3.0 µg/ml", vcase: 2949, n: 11501, q: 0.25, x0: 21,
+    bis: [19,18,18,17,17,16,16,15,16,16,17,17,16,16,16,16,16,17,17,18,18,18,18,18,18,18,17,17,16,16,16,17,17,17,16,16,16,17,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,19,19,19,20,20,21,21,20,20,19,18,18,18,18,18,18,18,18,18,18,18,19,19,20,20,20,19,19,19,19,19,20,20,19,18,18,19],
+    sr: [56,56,58,59,60,62,63,64,63,62,60,60,61,63,63,63,61,60,59,57,56,57,57,56,56,57,59,60,62,63,61,60,60,60,62,62,61,60,58,57,56,56,56,56,56,56,56,56,56,56,56,57,57,55,56,54,53,52,50,50,52,53,55,56,57,56,57,57,57,57,57,57,57,57,56,54,52,52,52,54,54,54,54,54,53,53,55,56,57,56],
+    d: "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" },
+  c818: { label: "Real record · burst suppression", who: "Man, 68", dose: "propofol 1.7 µg/ml", vcase: 818, n: 11456, q: 0.25, x0: 41,
+    bis: [22,23,23,23,24,24,24,25,25,25,25,25,25,25,25,25,25,25,25,25,25,26,26,26,26,25,25,26,26,26,26,26,27,27,26,26,26,26,26,26,26,26,26,27,27,28,27,27,27,27,27,26,26,26,26,26,26,26,26,26,26,26,26,26,25,25,26,26,26,26,26,26,25,25,24,24,24,24,25,25,26,26,26,26,26,26,26,26,26,26],
+    sr: [47,46,45,45,44,42,42,40,40,40,40,40,40,40,40,40,40,40,41,40,39,38,38,38,38,40,39,37,36,36,36,36,36,38,39,39,39,39,40,40,40,40,40,38,37,36,37,39,39,39,39,40,40,40,40,40,40,40,40,38,37,37,39,39,40,40,38,37,37,36,36,38,40,41,43,44,44,43,41,40,38,36,36,36,36,37,37,37,36,35],
+    d: "AAP+Av0C/wMBAgUC//sB/AL8AgAFAwX8/AP+/P8F/QP/BAED/QD5+gUJCgf78wH19vj++QgHBwYIB/728fb1//0GAAD9APv8/P7++wD7/Pj7+f/4/Pj6/wL+/QYAAwII/P/9AvoCAv35/P//A/0C/ggHCAAC/AQJCAf/9voIBAT+BgQIAfzzAw8IAvsA//31/v4LCgL0+QAAAwsK+Pv///wC+gEBBAD/+/sCCAkBAPj//AMDBwACAAQJA/79BQME/P37BwUD/f34AAYCAv8HAgIBC/7+AQX8+vr+BAIA/AX9AwIF/gP/Af///vwBAAD8Av0B+wH+Af0BAf8DAAD7//v89wIDBQD//QMF+/8JDfv28f35//4FAgYCAgUCAf0CAAb/BAH+9wAA//8AAgIF+wL9Afj9+f78AgUD//4IAwMAA/n9+v78AP8FCAYEAAH7//n9+gMDBgMDAQD+/AH9//sA/AcCAfoA/P4D//37+vkLCgL1/wIJBwb89/8LDAD5+QgA+gEUCP/7/gYMB/wBBg4DBf4EBwv/+QALCf4A+Pj6CAMA9fr6BwkDAv74+gYKDvnw+P78EBQK/Pf28PH9DhUgCfbs9vT5+AILDQgIEQwB/AoC+/b89vTx9v/99vIAAP76/wURAwAC/f0FA/X0/w8FCAn94OLzCQwKAfb+CQoBBv4EAf3y9fb49PT+Avv0+/L4+/jq+QYNA/j4AAoQE/7z7gAGAPX//AEFCA4L/e/4AhIKCQAA/gj++QcSEwP58/Xt+P4K/vDq/gwRC/r6AAoF++Xv+QcHAvj9DhIE/ggCBwUHAwoCCAYICAT9+vv2BQcIBxIJCQoJ//7+AQgHCfz9+f8ACfby9gAC/fX7Bvz39QIBB//+/AT/+/wBAvn+CRME//H08QAHBwQMDQgOBP76/vj99/v9Av378/P4/QX59/wGAgf68+76AAH69f0JFgsF/QQHCff19QAHBgcKDAIIAQD4+/b8AP/y9vv8CgwG/wj/BQID+/sBCAMEBfjv8P4ABv4EBgb+AQMECQgB+gUGAfX88fQBBPn49vkEAf8ABPn8+AD/AfkCAQQGBP31+fj9/QH4/QEE/f7+AgQBA/v59/78Bf8EAgQBAPz7/v4C9/f4AP779gUG/vb1+gELCwj0+Pj8+wUCCxAL//fy+goC/Ojv+w0LDwcGBQcIBgT9//7+8gMKEA8M9/L59vr9AvsGCBUKA/kA/wcF/wMGBwUI/wcD//4NCwb+/AQF//gA/QEACgcIAQb++/sAAPr9/wP/APcBAP33+PQDCf75/QgCBwUL/wD7/v4HBv/9AAD8APsDBAP9BAIC/f8KEAn8AQIE/P72AAgI/fz2+wcFAwMHAAT+Af0FAP/7/gD9/gQKAQgGAvb++v37/AMLBvz++gH+//j+/wP+//sAAwUC/v/5APr8/AH8APsAAP4EBf/+Avj8/P37Av4FBfr2+QD9+vP+AwoBBQQMAv7+BgT/BQYH/wcFBvr69/z+Bwb9/wAC/QH6+/gDAAL+BAQGAgD9+woIAvf+/gP3+wAFAP3+/wQCCwYE/wX/Bf8DAwD8/wL9/vkA/QD+BQEB/wEA/gEBBAIGAgb+Bv4CBAD0/AD8/gACAgsDBgED/P7+AAEBAwAEAgP6APn//QH6AQEBAQIF/wD6Afv/+wP/AgAEAv8B/wT8+/f//QX9BAMGAAL/AAH+AgADAQT+BAADAf/9AAH9/vsB/wP7Av0BAAL/Af/+A/8A+//8APsEAgD6/v79/fwCAQcBBgAF/QD+Av4CBAECAAP/AvsA/gP9Af8C/v8B/gD8Af3//wP9AwcI//3+/gL5+f4F+gQEBwMG/QIEAfz/BAAD/wH8Af4CAQL/AwH/A/4C/P/6A/sB/QP+AP7//wEC/wX+//sE/fr4AQD/AAADAgL+Av0C/gP+BQQE/wAAAAL9Af8C/gL9AwEC/wD//v/9APsA/QT+BP8A/gL8Agb8+fwD/gD5BAEE/gEBBgMBAf4B/gL6Av4E/wX+AP3///3//QL9BAAC+v74/Pr7+/8B/wQBBQMPBgD0/fv+AggGAgL9//oB/gH/CAEEAgD+Av79AfwEAAP/AvwA+vz8AAIB//4B+/78Af0B/wQBBAP9+/j8+gD+BgIHAQMBAwACAgMFAwcCAfr+/gT+BAYE/Pr9+vz5/vsB/gQABAACAQMCAQD8AP8C+v79APn+/AACBwYCCwoOCAL2+vT8/wMEBQIDBgAC/wMABP8FAQX8+v4C/wAA/gUABv///gH9AwD5+v8A/gMBCQUF/wH9BP3++wACAgT/Af0A/gL+AwABAgL/AAD+BQEDAAH+BP0D/wAAAgD+AQEE9fz9APoFAAUEBAD//v4A/wYBBgAFAQL7AQH/AQACAQP9APf9/wP8BQD8/P77+/39BQEG/gH/BwD9+/38/gEABwEDAQP+BAAIBgL9/QD8//wB+gMAA/n//wT//f7+/wAHAwb8/PgB/f//AgAAAwL/9/3+BAED/gYBA/39/P8DBAcEBv4A/QL7/wACAQIC/QH7/voA+gH9A/4B/wD/Af/+Avz//wYDBfX1+AD//wEFDgkF/P/6APoB+v4ABwH+/PoA/P78Avj//QL+/P4AAP3/+//6Af8GAAT5/Pz9/wYB/QMBAfz++wP+AwMHBAEA//rx/gQGAwb4/f8F/Pn3BAwMCPr17/L6CwcFAQUDBgT8+PYAAAgKFAX9+QICAvj7BgUNDgL5CgkC8vgFDw0QBwD87fH9CQgK/vn5BwD3+gIGEBMB9eTr+x4jDeXtAQsC+QAF/foJ+/8A+wIY/vkHBQcSAfj/9vz+BAAE+fPk6P8XHgzy3+vxBRcnGxH++vwGCADs5P8NCv3v4v4D+QIMAAYLAAkSFQYF+vjq5NvwAf31AgLv9wIEBh4aDvft8QH+9P4MEQH6CBz+8wgT9/sGEhgNAQH++gwIBwEE/f/4+/n7/PHn7gQMEAgH8+7zAP/89PL+DBAGAfT5Ag8NFQb38fPw/Q0A9/sA+gL+DBYVCRAH+PwICgD/8+nmAgDq6AAIBQcOFgwE+Pfv8+f3BQLx+vv5BAYB/wP6AQYG9/LwAAQBAf/+BAX4//z4/Q8FAgAHCQD2+gkLAvD7AwoA9vAKEQf27/j59/MABxoWC/Xv9QgMDw4C9O/7/Pz09/L29gcPDwYEBAkaFA3++vQBAgf8+/z7+PwBAAH7Bf4BAAD9ExECAP79/wT3+ggM8/P3/f8NCQYOExEICAEFBA0KAfYDAPz9/gIEAPn67PL4AP4B9/v8/Pv+AwH//AD19/kIAwP/9vD+BwYE/AMIDAgMAQL5+PoABA0J+vDq9/0EBAf9Avz7/QQGBAYAAP4D/gj+9fP++f4IDg4ODgX/8PcBCf/68Pf/9+8AEAoIAwb+Afv49Pv7/fz7/Pz79v77BQD+/AL6/fz9/f38/gQECAAGAwL+Afn8//z+/wIDCgIG/gT9Av0BAQUBAgT9Af8A/wX7Af/+/QH//f39AAQLBAT8/fb+/AUEBQQCBgUC+gP+Av4B/wgCAv8AAwMEAgT9Av4D/gIABgEBAAEC/gD+BP0B/AD9AgEC/v8BAQP/AP8G/AQCAvj7+wD/AAMEAwEG/wH/BAAE/QIBAQIAAgED/gT+BP0B/QH9Af//Av8D/wH4AvwBAAP8AgECBQP6+gH8APsAAQb/BQIC/gAA/QMCAv8F/gX/APwA/wECAAL+/vsA+QIABAAF+wEB///+AgEC/wsA+fgA/P/8AQUFBgED/QD8Bf4GAAIBAf4HDQ0H+Pn39PD+/QD/BQYLBP348/b2/vwJBggDAwEJ/vHs7PX6/vsKBgb7/f0E/vn7AP7/Dg4K+/v+CAMMB/Lk8P79BQL78fgAFA8F+AD8BA0UDwP8/AT+BAkI/Pz8CBQdFQsJAQMBBfz99QAAAgIGBRATERMIAgAC9O7qAxoV9+Xi9gkA/gMKCg4AAwkM/Pn5AP7v5+37BBQP+93p/AD1/gYBAgYaGBEF++j1/AIA/vsFA/8C/AMD//T8/Ab98/cGBwQD+vz8BgEC9wEFDAUG/vz//v78AP4D/AH5/fwA+v7///r6/vj9+//+BgEEAP38/P3+/PoA+//7/v4A9wD/BAH+AwUFAQQABv4CAgP9Af8BAwAC/AD6AP0D/AQCAgAC/v///gL9Av8G/gL8Av4B/QMG/fz/AfsB+gQEBv8FAQEAAf//BQIDAgX7Af3//gECAgL/AvwA/gP7AgEG/wL9APz7/wMEAQP/Bfv5+gD+AQULCgD8+v77APwE/wMABPwC//0A/v4DCQAC/QMAAvv//wUIAgL/+/YAAQkC/Pb69wAD/wT++fr++QQABQUJAggGBv//BgD5+P7+CAQHAPbp7vL4AgQDAAkFBPwA/f75/vr9BAMC/QEECPj6/wYEBwABAgP8/AUFBwUOChADAf4FAwH9+vb0/AELBgT8Afj9BREH/P39+/n/+wL4+/wGBAX3+f8DBwUKCgf6+voGBAMACAoNBwMA9fj4AQUNBwPz+v/9AAH8/AUCA/b39f0DCwUKA/j6/QL6+foJAgT5/P0EAP//AgP7/vsAAQgDB/38+f/7AAP7+v8E/wj8+Pj+9wUK//wHAvX9/P4IFAH//gD4/fv9AP7/Ag8H/fT+/wT9/QAHCQQA/wP+BwH8/w37+fj8Awn67/X6Af37+AEDC/35+Pr5BQj8+fb8/AL9BgME/QD/Av/9AgAEAAUBBQED/P/+/v4CBQAB+/z1Af0AAAgA/vr+//wAAAH9APkD/Pb3Af4CAAEJAwEBBPsDAAUBBwMA/QMDAQL+//0E/gQECQD7+P79AQYBAv8D/gX8AP8BAQT+AgL5+fwD/QIBCgcH/QEAAQAA/wIGAAH8APsC/gICBQIEAP0A/AEABgAGAAH7/fr//f0AAAcDAwMH+Pv6/vz+/QIFBAQBBwYG/gD+AfwB/wEAAAECBP0C/gP5/foB/wL/AwcGA/8A+v74AP4C/QECCAL8/f8C+vsACAADAQcBAgIB/AAD/QEABf8F/gL+Avz/+/z9/QH/Af0C/wP7/QYOCAL8+wH8/v8B9P39BP4FAQL8+fj9BggMBAkBAvb29v78AP78APv+/QYDBfj7/AH/Af4FBAAHCgH1BQIJBv/19+vt+wUC+f4ECgYPDQ389/T48/f9CBEUGAwC/Pzs8fT8+fz++wggKgz9+AD8+/H8/P35+gEHCAsOCBQSDPr08QcTHhIMDgDo5PgHEgwZGxEB+fT+CQX88vTy/AYQDxD79PP69vkICPrw/f3/9wIKDAQIAgD9+/4BBvr4+/74/Pf/BggB/Pf09fYKCAf8/vwF/Pn29PT3/wEHAgL7A/8DAAP/BAD7+/77+AcGBPn+/QcB/fr7+gIF+vv8APf+/wP4+Pr/+vwAAAIAAPwE/AD7AP4EAAEFBP/9/foB/gUB/fYGBgIAAwEEBfz/+wD/CAAFAQQCAf8DBP0A/wP+AfsBAQoC/fb5/Pz9/AL+A/7/+P/6/fwABAL9/QT9/fn+AgsEAwEFAf//AQQEAv0F/wL+Af0BAQP+/f/8/vwE/gT+Avz//AIBAgIEBP7+/AcB/PoD/gD/AAACAPwBAgT+BwME/wT8AP4AAgIC/gL/Av0D/AH+AP4DAgIA/v/8AP0B/gX/A/0FBgD5/P78AP4CAQkDA/4C/f//AQMDAQMG/QP/Av4C/f/9/gH/AgAE/QL8AfsB/AECBwABAf78/wb///0C/QL6/gIFAgEB/gP/BQID/gQABAEDAP7+//z8BfwC/wP8Avv//QEAAP8BBAAC/gH9APwGA/z+A/7+/vsDAgYABgIC/QX//wD+AQMDAQYABAAB/P75APz+AAICAAL/A/wA/QH/AwEC/vz+/wP6/v4F/QH6BAAA/v8AAgQDCQEG/v/7AfwD/gME/wIEAf0A+f7+BQQIAP77//4ABf4CAwT6/vsF+vHy+/wC/PwG/wMBAQALAgH5/fz8AQcF/gL7+vT9AQPx8vb+/vv19wAJDvzy9QoNDwUG+/kEBgb68+vz7/T1BgkTGiEUCP7+AwgVFwv2+/0E/v8BBP//BgkOBAH9/e/8/QL+APr8+f8KDgv7+vsGA/7y+fn8/gYNB/8DCwUTFQv3/QgaFAkB8+z0BAIQDQkGFAz87fT4BxgQBgoSBgL0+gQSDxEE//r3+fbv4Nvh+gkdIBsLCQsOC/ns7Pfv8Ofp6fXx7uTzBQsMCAb+APj8+wUHDfbs8fX1+wADCf8FAgUDBPkCCwz+9wMPDwQA9vb2APj7CBcSDAL9//n9Agj++uzy+AQGBPz8ChEMAwsJBfb37/P7Bfvw6+z29wIBAfsE+v8BBQIG/fb9/v36AAEJBQT7+/sC/P8BAwX//PsDAwf9/vsEAgL9/gIABgP/9Pr2+vkDAgkFAQUNAvoB+/4BCAAC/gIBAwD/AwIE+Pr+Cvz18gEA+/UCBwgHAP/9A/r79AADCv79AAQFAgD+CQL9/wYAAgQG/Pj9Bwn9+vP19QYBAP4IAfbw/xMR++Po+hAMBv4I/e/s+AMQCvX29fjzAAMUFwjq9QULCAcQAvL7EwQC/gYNCPP8DA4D+v319wMUBP0EGxAE+/H4Cwf29uzs7v0HD/fy+AL8+P0ECgYE/AMIC/nv8gL/+Pj+DhEC7vb+Ewj9+QgGBAAHBvX3AAkEA/0A8/gBCAoLCREN9/Tv/AUHBBkN//jw8AMRFBQKCQULBwoLFw0F/Pf3AAYNDv/9+vfy/vr+/fz3+gAHCQQF+wAB/fD6/gUB/wEODwMA/gQA/vUFAQH+APwAAwEA+/v2+/f++wH8//v9/fv8/f/5BP///wkCCP34/QL6/P/5/vwBAgkAAP4C/wL/AAP/AP8A+wT8Af8EAAQAAP39APwB/gMB/fQDCAkA+vr++/P5+wQCBf8B/QP9/fz/Af/8+wAABf4D+wD7/vsA/gAGBP/9/PkB/P37BQD/AAQEAQH8A/8CAQj9Av8HBQH6AAEAAwAGBgsDA/8B/QMDBAYIB/4C/gP+BP4EAAT+/v//AQABAAMBBgEC+Pv9AfwAAf8CAwf++vcA+v37BQYHAwMB/wL/Av4F/wL9AfsA/Pv9AAD/BPz//P/4AfwA/gQBAQEAAP4C+wH9//wIAfn5/fz8//8DAQcCB/8C/QL+AP//AgQC/wL5/vz++wD8AwEBAgT/+v38Av4E/wT/Af8DAfz8AAL1+PsC+wL9BAIG/gACAQAFBP8C/QL9AfwCAAMDBwP///z//AH+BP4EAP/+AgABAgIGAQQA//sG/fn5AP7/AQYIBAT+Af0B+wQBAwADAgEDAgIBA/4D/f/8BP8CAAH+/gD+AP0B/wb/A//9/AEBBAP4AAIC+wH8BgACAQcABAIAAv8C/gH/BP8F/wL9/fz//wEB/AQBAf8E/QL//wADAgMA/AD6AAAD+AD7/fwGCAkCAwP8AQED/gH7//wAAAIA/wD/Av4C/AABA/r//P/8AP//AwMGAAb+Avz/+wQF//r8/fsBAQQCCwUG/wL/AgAAAAQE/gL9//kB+//+BAEC//7//f/9AP0HAgL7AQIE+/v+/gACCgMB+wP8/voDAgYGBf/9//8GAgQCBgD/+wD+AAABAP0C/gL+AfkA/AD+BQQBAQAA/wL+APr+/wcA/vn+//4A/gUHB/4B+f/9A/4FBQoC/Pz7/fv//gMBBgMC/QIA/f//BP8D/QL+BP8E/v/+AAABAfn79//8Af0FBAX+/v7+AQIDAAX/A/4C/AD9BAD/AQEDAAD8/vgB+wL///4CAAIB/QL+Av4A/gj+/fz//P79AQYCBAAD/P76A/0CAAIEAwEBA/8C/gP8APwB/gD9///+/wAC/AD9AvsA/QH+AAEEAvn9/wL5//wGAwMBBAACAf4BAgMBBQAFAQL/Avv//v4AAwP/AP0A+QL+AgADAQP//v7+AwABAAb8AP4C/gH9AAEBAv4B/QQDBwME/QL+/v/+AQEDAQX+AvoA+wD9AgIDAv///gL/Av0A+wD+AQED/vz//wP8AP4F/wL+BAAEAAD8/gAAAv8FAwcAA/3+/v78/P38//wDAAP/BPz+/AP//fz7/wEKGyoH697m5vsHDgoICAUC/f/2+/kB+PoBCPn8BPz29wL++gMW//D1BwUB/AELEg/9ChUSAv3n7PoUFg4DA/XtBxcQ8vP/GRwP8+rm8RAeEff3ABUPBfHx8AIOEAgC9ePr+gD29OHo8AMeNR8L//n9+vLxAwUG+PwHGQzw5efu+wD0/wUYFwjw9fgE+/gFAvL2AAIUBvX6EAwG/v4EDAf28+bc3PT+EQb+/A0MCAYG/vYCCP7r9ff6/hIhKR8G8e3t2OoOHwsLAgQECwUCBAX+7eDa7f3/+xInMCQT/e/l4e/1APfx6fsJEwIDCgX8AwX8+wUoOB7z6+0JHBcGCAb08/L7+fXb1d0IIiAJ/AENDQEFBAL39/b36ez3+PQACgkJ9/Do6/cZEwf9AP7/AREUBwcF/vUB+/r6Cg8SCv719wgNCwEH+ff6CgcB8vkNDv/5CQ0D5+/9APb8+AkhFv37/PoH/Pjz+v4C+QEB+fbw5uoCFRP9AgH+/gsJCPv1+fXy+wsPFwoGChIE/fj/CQ0H+Pr29vT/8/wICfLp6/T1+wcB//v8+Pzz/P4HCQcAAQUE/PD5/wX79/cA+AYM+voDAvn6+AT8AhIZAvHu+gL/+/oMDQf/AvkFAwIGDP73/AEB+wQEA/n/Agf/AAED/fwA//0BC/8C/v/29vH9AwT//gAGDwgF/wkHCQD35+z+Bw0JCP8I/fv4BgILAwgH+/H/Gy4nBvns7/L19P/4+AQKCgYJAAP+//b/Bw8C//76+f3++//8BvXr/BkQAuvt/gYFAQEABv0A/P8BDgwJ/foCBQUEA/8MAv74AQIFBA0J/Pb6AgYI/wcGDAIC/f0FDgX6/fb08P8ABQMJ/f4ACgf/9/j9/Pnt9vkEDRAB//z+Af0ABAb/Avf59fr4//v6AAcH+vb1+/0F+/z3/f7//QIDAwL/Avr//QH9AvwAAAL+/gQB/fr//AT9BAEGAQL+AgD/AwIDAQUCB/wBAgL+BAEAAv8B+v7+A/0E/QD/A//9/gECAQb/BP8DBAT4/f4BAAAFBAUABP4B/QgBBAAC/wD//wAABAAGAgP+APv9/fz9AQQAAv4C+v7+A/wDAgb//wUE+/n79//+BggKAAYCAv76+vn5/QYBBP4GAgT/AgMLBwH88/z9/f0NCg0JDAEA+/oACQ4DAQMOAP37BP4EAv74+wD+AQQMCAsEBfn+AAUICwICAwIODAL19vH+/AICCQoGAPv//gT/BQH89gcJBwH8AQT47fn4AQkQAfj0AAAFCP3z+AMEBOzp6/r4AQL/9vsDBggIBPb5BBUG+vT//v7/AwP+Af8C+fz0/gIB9foACAkC/f0HCRIE/vr+9fn7/Pr3+v0DAwj/AgEIBAcABgUEBQMBAAT+Av0BAAQDCP74+fv9/AH9BwMGAgj+Af8A/gD//gEBAwAF/Pz5/vsB/wIDA/78/voD/gH9/vkCAgP+/vv7/wAA9fz8Av8E/wQEA//9AP8EAAT+A/0C+wH9//4BAAEB/gL/AP4B+wD9//3+AAEC/wH9A/0DAAQDCfn4/f/8/v8CCwMD/gL7AP0DAQQEBQUDAP0C/AH+A/8EAgL+AQD9AAAC/gH8Af4C/gEABQH9AAD79//9Av4DBQn+AP3+//0AAgUCBv0D/gH/Af0BAgEB/AH+//wC/AT/A/7++v//AAUB/f0C+gQB/foDAAEA////Bf8DAAT9A/3//gH+AwMDAv8D/wH6AgAC/QT//vz+//0AAgj9Afr//QL6Af4CBf729/36AP8HBQgEBP0AAQECBAP8Af4C+gH8AQAGAQMA/wH/AwQG/AL/APsB/AEDCQgC/vr9/AgBAPoC/gL/AwUHBgL//AUCBwMD+f4BBAMFAv8CAPz4A/0CAAgCBPv9/v4DAQEBCQYIAQL9Av0BAfz6/QL+AgMMBQX+BAACAQQDBQkEAv0A/QQABAECAAP/AwL+//8A/gL8Avz++f3+Av/9Af7//wb3+Pr+/AgEBQMC//3//QD+Avz/+//8/f4DAf4B/wUBAvwB+QL/AgAD/wH+/v//Af4FBAoIBgEF+/f9////CAYLAQH7/vv//AD+AQECBQEFAQP+APsA+gACBAQEAvv69fn5Bf/+AAkB/////gAGBgf6+fcA9/38BwgLBAMBAAT/Av8HAgb+AP0A/wH+/AD+BAID+vz7/fn8/AD9/f78AQIJAwP7APv89AMI//r4+wAH/wL9AgAA+gIAAAICAP4CAAT+BAEH/v/6/fv+//4A/wT+//r/+gH7/v0CAAIFAfz2//7/+gQDBwQHBwQB/wD8APsC/wP+BQAE/gD//fz8//n++wIABPv++v/8/Pv8BAYEAP/r9P4CBh4aAuXg5en0ARANDAcPAwH5AAH58PYMDwTu7Oj7CRQMBvj3+QEODv/z7+wBCRMPCQELCgX/9foFFA4G9P8HDfnu7wscFAQAAf0IBgDu8v8TDAHz8f8B9fEBAgb+BxQkGxACCAX29v4E//bo+Prw5vr+9PEB//sNGRwaIRgTAPTo8PLw6u35AAP59PH/CBIA/wIMCP/0/A8KB/748fv2/P8NBAP67fgLCwL8+A0J+fgHBQwH/PDt+gYI+vr7CAD4+gYGA/nx/A4hHAz8/PL39/jy6ugEGA4C/AMDBPb1+xYM+vD1/QX7+AYPDwQMCgkHCfP39uvo8P4KBvwQDg8H/eDi8hEYBPLs6u0HCgj17/cZGAsA/wH++/b29QUJDQYB9gMPCO3m+AYVEwf9CA4ZDv7p5u78CRUYDAgBAgAJ/QD///v//fr16On/EQsYDQwMEP768vL4+PLy/AUVBO/j9PsJCBEN//Tz9fT45eLvBgMB+vj5Av78Bvz8/QD+BPHz+wDy+wQJEBIA9QkODgL79wD3+gMG/v0BAAL5+/kAAhELA/8A/gH//wgA+vwF/gcA+PMGBQD48/z/9vH++P/8CRUW/wMIDAgEDA4J/v8ACgoOBgUGBv8A/v4D/QD8/fUC/v7+CQb/8vUHCAL6/fkEBAb7AgkG9e/+Bgf8Af4A+wUFBwACAP39+gEFCgYKAf/9Bvv/AwT+/gUGAPkEAwUBBgMHAwoGAAH++Pf7+gH9BwkI/P8DCQH7BgkKBQH6BAED+Pz5AP4C/vwEBAoCAPj89v4EBPn6/fv+AAL9/Pb9/Pz3//n8+fv9BgUABPr7/QP7//v//QQD//8FEAwF+wD49fL59wL//gEGCQL58/n7BAQMA/z5BAP9+vsE/vn7BwYOBAH7//0EAgEDAAH4/P8MCwkAAf8A/QEC/f35/vsE/wP9BP3+/AABAgMCA/8JAP/8A/8A/QADBgYCBgEC/gL+BP8BAgUABAH+AP0C/QH8BP4D/AH+Af3//wEB/AEBBf4A/QH/Av77/f8A/gMACAQE/gb/AP4B/gABAAH+//0C/gUBA/v//f7+Af//AwAE/wP8/vwA/gIA/f38/gAE9fv9Av0E/wUDAAAA/v4B/wQBBP8E/f/+AwH/AP7++gL9Av0B/wL8//3+/gAD/wL+/vsD/gD/Bvz9/vz8/Pz+BwEFAgUAAf4B/v4AAAH/BP8B+f/8Av0B/QH+/v7+Af4DAAT+AfwB/v77/wQCBQUB9Pv9//kBAAYDAwEDAf0AAAQABv8CAQX+Av4CAf4A/wH8Av4C/wD5AAAEAP7/AgMBBPwB/QEABvn6/f/9AAAABwAB/gT+BQEC/gEAAgEDBwMF/AD7//oD/wL/Af7+/fr++wD9BAEIAQH9////AAP/+AAAA/z/+wQBAvz+AgQEAwT/BQQF/AH7/vwC/gICAAICAvoAAAH7BgH//Pz6/gD/BP8D/AH/BfX6/QQCBQABBgACAAT9AwIGAAQCAwD///8C/gP+AfwA/AD8/wEBAf4AAAP+Av4E/gMCBP7/AQD89fv9Af0DAQcCAPwB/P4BAQIBBgED/AL9AfwB/wQDAQP//fsC/gMBBP4C/P8AAQACA/8C/P/9//T//wAAAwAEBwEA/QH/BwUF+gAA//0CAwQHAAD+Afv//AP9/gEB/Pv+/AH8A/4DAwgCCQIFBwT49/7///oIBgYCBwEGBAIAAAIAA/8E/gT+Av8FAQYB/gAD/fwC/AD/Av0FAv/8/f7/+/sC/QMMCvT49vz7AQEEBAIBAAYAAwIHAgQAAf0AAP8BAAP///0B+wD9//4DAQQEAP/7APoA/gP9BP8EBQX6+fz+APsDAgYABv4B/wP9AQUEAv8A+gD9/vsC/QAABAD+/wAA+f7+BP0F/wH7AgD//vz//QIBAPgA/gL7//0BAgMC/gP/AwAF/gT9Av4BAQQDAQD/Avv++/78AQAFAQIAAAEAAgIHAQUABP8CAwT6/QEAAv8AAwgDBwEEAgQABAABBAAD/wD+BPwD/wMAAPz+/v4B/QD8Av8B+wL+/wAD/f0A/QICAfcC/v/3/PsFBQMGBgD9//v9/gwUFP7+Afrx+Pv7/voA/gUDCQQE+v8BDRMRBPj07fPx+fgCChUIAfz7+fkDBv7r8/L6/Qb9/fn+BA4O/PHw+/376AAeHQD28/QFHiAB9uzq9x0fFwIEEBUH9uzvCBkcAPr+/fQGA/b7B//2Aw4UDgsFGCQjEw3w3tztFh8E8vjzBP7k4PwPFfLd9xAKBAgFDggJCwfo4ez58NrY9QwDAvb6ABcZD/n9/P4BCQv48vLz8QUDDAT5+Pz+FRD08vTu4PMFB/8NBQMPEgv/8enxBBPs2vEVGhD9+foBBgYH+/j09PMJDgv28P4UEgb89/nu9vj9+v/w9AML8+gGISAUGxEMAwT5/v/78vUDDw3+APr39QX9/AUaHh8UCgYDBPv07PD1BgH+/AD99vX4/PoD9/X9EBEL9/0A+/kDAwIQDAb7+vUICgcABPv08vT08ff5+/D7AgX8/O/v8vYCCgcBBfn6+fv5BQD+Bgr9+wQAAwL/AA79AAUGAQj9/AgFAwAC/P/2AAUMAvz+CQkB/fsA+wABBwIE9PL4CA4I/AEMBQL7/fsDBAf9BQsH9/D8Bw4ICwYLBAP4+PYECQ8O+vDw/AgYC/3y+PwGBwgF/fHs7O36AQj8AwwWDQ4J/fTu7OXw9Pn0AAQH/frp5vMNGAn9/wT3+/kDBAYCBgMB9+3y8v4DDQwPAgH+Af8AAAIIAv/7/PP7/QYGBgILCAAD/wD6/ff6/AcBCQ0G/Pnz+AgQDgD9+///CP/9+AEJ//b7+/X7/wwFAvsAAgkDBgwIA/v4/ALv+wQD9gICBAMECQcGAQP+Avr++gD29/f9+fT7+vnz+/T59/7+Av3/AAD/AAUAAPj9+f/7AAAG/Pf8BAX/Af8KCQb6/vsCBQoB+///////+wUBBwgL/v/7//77/v4ECREMCfX09AUKB/8EAPb/BAX6Af0EBQv+AgMA/Pz+AgsEA/4GBwf6/fv+BwkHBAUBBQAIBAX/BPsAAQD9/v8ABP8B/f38AQAIAPn7/v77AAAHBAcAAf0D/f/9AgQDAv8A/wH6AQEF/wMA/fj3+fwBBQkBAPn69P79AQIFBAMDCAj6/gAB+gP/BAQIAgACAQEABQAEAAT9//0BAAIDAwQAA/0A/AD5A/8FAf/8/f4BAf4C/gQA//wF/vv8AAAABQQHAwb///sC/wMCCAIC//8B/QL/AvwDAAMAAf3//v0AAQX/AwAE/wT9Av8A/wMBAQT7+foA/QP/BgQF/gAAAv8BBwEB//74APwAAgUGBwL8/PwB+/z7A/wBAQYAAwMCAgD9+QMEB/0C/fjz+/r+AQEEBgn9AP0FAwsCAf8EAv39AAQEBwH99Pv4+/cA//3+/vz9Avr58ff3+/gA+/z5/QH48fH69v/7BwkOBAYCCxcM//j7+AH7AwL/+Pvx8PwKFBETDQf+BQ4dAvLy8/QGA/b+AgH/CgsTBPwADgoG//0FFR0OB/n4+Q0IAfL3/woMBwL///oC+Pf5Avz/9fP+CQL4/foACBQODv759Pn6A//+Av4CCREMCQAE/fwDDgsKDAgHAQ4ODgQB+AIBAf36+PoCCQ4A9Oj3AAwB9+329/4PExAKCf387enn8fP9+PoEBQD7+fYFBA0JCfz/+v4A//v09/0MBPnw/Pv9+fz7AgQDBAQNCP/0//n8AAgAAgQA9vj+9fX+DAQGBgsA+/4IAgAI/voDCfL08wMIAPEBAPf9A/v4AgIH/wEFBPT5/Pz7//38AwYH+PT0AAMI/v4CBwQC+vkFAPwACv8A+v4AAgIHBP4EAQH6BAICAAj+/Pj+CAf/AAf69/YC/Pz6/gAKCwoB8vQJEwL68wUTHg7/9Pf7CBYOCf3+Bg7+Av/97/H6CRMUDvb6AwgBBPoC+/8IBvn5BgQA8vX3AwYPChAMDAQA/Pn4+f7v8vcEBgkAAvv6AgT+9vX2//r+9vj6BAIGAAEDAAYGA/wD+vnz+Pv78fn//gEIDQYLDA8FCQEE///6+/f0+fkDCgwFCfv9/P0ADQT9/vsBAAYKEQH8+gH5/QAC+/b27+wBKCYQ9/sCDgcKA/Lr7fj6/ff88vb1+wAEBAcB/gD8CBMcC/7zAQsK+fL6AAD8/PT69fX0ChISBwX+/QMLDwwL/fbw+PL28PX2/f37/f799/78/vwB9v8EBfv9/fv8+vz8BPwC/v/7Bf/++vwBAvv2/v38+P79BgIEAQUCAAH///wC/gQDCP/8+v38/f3+//4D/gH+Af0FAQUCAP7+/fz/+wT/BAIE9/79/v//AQUKBQT8//4EAQcCBP4C/f0C/f7/BgUJ/wH6/Pz9/AAAAwj+Af///QgABP4C//4BBgH7//0BAgcECwD59v/9AQT++fb69v35AP0FAAMAAv/8/fz8+wD4+/kFBgkEB/77AgH5+wH9BAH/8fgADQT59/0AAgwTC/Ls7gQOEP709AAFBAX7BQoREQzzBhQD8vr39/39AAAGBAYIDwQIBQQGCf/+A/8B/AMEDAgJ/v79AQMDAwIEAQQABQEF/gL+AwYJAgAD////AfwCAQP/A/39/QEDAQP+AAAE9/z/APX9BAYEBgD/Bf/9/gYBA/j6+wD9/wABA/v++wQCAvsD/v79AwMEAv75+QD7AwMHBAYCBPnw9/4A/wcGEAf78QEFBwQE/gMJAP3+BQIMBwX4/wEIA/71+AACAPn7+QMFCQAEBgj79P0CAwID9vX7AwD9AAIIAwc=" },
+  c2601: { label: "Real record · burst suppression", who: "Man, 71", dose: "sevoflurane 2.9%", vcase: 2601, n: 11477, q: 0.5, x0: 13,
+    bis: [30,30,30,30,30,30,30,30,30,30,29,28,27,26,26,25,24,24,24,25,26,27,28,28,29,30,30,30,29,28,28,27,26,25,24,23,22,22,22,23,24,25,25,25,24,23,22,21,20,20,19,18,18,17,17,17,17,17,18,19,19,20,20,19,19,18,17,17,16,15,15,15,15,16,17,17,18,18,18,18,18,18,18,18,18,18,18,18,18,19],
+    sr: [35,35,35,35,35,35,35,35,35,35,36,38,40,41,43,44,45,45,45,44,42,40,39,37,36,34,33,34,36,37,39,40,42,44,45,47,48,49,48,47,45,44,44,44,46,48,49,51,52,53,55,56,58,60,60,60,60,59,57,56,54,52,52,54,56,57,59,60,62,64,64,64,64,62,60,59,57,57,57,57,57,56,56,56,56,56,56,56,56,56],
+    d: "AP0C/v0A9+36CQkAAAEFA/z7+v3/AQMHCAb/9fL5AP7/BAYCAwMECP/v+AYG/vwABAL49v4FBgUFBwgEAgUD/f8CAQEA//z4+gIGAff2AAT+/wIB+/kCCg4NCgUA/gAB//r6//779vT8APj3AQL//wQOEBANCQgI/+/i4+z5/vsBChMZFgwFAwYHAf3/+/bz8fL1+v4ABgoF+/b5AP/5+QAFDw8CAwkHBwgHBPzw7uzn8gUJBw8VEAkC+vf39PX2+AIPFBMODAwMCAL7+fnz7e/0+Pz69vf4/AIDAgQHCQMABQQDCwj89/j+BwL9/v0FDgX3+AAEAv3//P0CAP8B/Pr59/wEBwgKCgsKBgIA/fv6+/n7AAD9/P3+Af79BAYD/vwBBf/7AQIDAwEBBAb/+vn+/v8AAQMFBgMEBAD///z+AP39/vn+BQD7/f7+/Pz/AgH9/wkUEQwHAgD26uz09f4CAwoJAQEKDAYBCAn88/sB+fHy8v0MA/T7BgcHCg0NCQQB/fz99e/3+/b8APz4/AQKCgb/AAcNEBEE/fvt7AEKBfvs8/jyAhQJ+fsFCQgDAPr2/f/3+gkQCQT/+Pn/BAb//v78/gIFCxMUEAD0+Pv4+vv6AAkKAvft8f/+9v4LCwD8/QMJCQUFBwYEBQUC/wIC/fb1/QD9AgkJBgcD//z4+Pj0+gID//39/wUDAQACBQYEAAD/+/Py+PsAAf/9AP/5/wsQDwgGDRALAvHp6evu+wIEAwYA+wEI/vwDBgQB/Pz8AgT+/wT+AAQAAgkHBQgJBP79///+AAAABAcB/P38+vr+/PoABgIB/v4BAQADAQEDBAQFAf79/wH+/gIBAQMD/v4BBAMDBQH+///9/wEA/wIB+vwDAPz+/gAB/v8CAf///wMB//8A/v///wAA/v8BAQEA/v4AAf/+AAH/AAEAAQIAAf8CBQP9/fv3/AEBAwQDAQAB//79+/3//wAAAQMB/wD//wL//wABAQIBAQEB/wABAv8A/wAA//v+BAMBAv8AAQH/AP///wEBAQABAQAAAAD/AQEB/wECAP4AAQEAAP8B//8AAQD//wACAP8A//8BAP8AAQIAAAL//gEB/wAB/v//AgIA/wIAAQH+///+AgH/AQL/AP8AAAABAv4AAv36AQQDAP8AAf8BAAD///8A/QEB/wED/f8B/wABAAD/AQH+/wD/AQL/AAD///8AAAICAQH+/QAC/wEA/wAB/wECAf7//wICAQAA/v//AQD/AQEAAP/+////AAADAP//AAAA/gACAv77/wQDAQD/Af4AAv79AQEAAP//AQAAAP4AAP4AAgL/AAECAQH/AAAAAAAAAAIAAAABAQD/AgD/AQD/AAD/AQAB/wAA/wD//wIB//8A/f8DAf//Af7+AwEAAv/9AP//AQEA//8BAf/8AAMDAP//AAAA/wH/AAEBAAEAAAD/AAEBAAAA/wAA//4B/wEAAAD/AAAAAgD/AAL+/gH/AAEBAAD8/QEEAf4AAP7/AQACAQAAAQEB//8BAQAAAAEA/wMB/wEB////AAEA/f8CAf7+AQH+/wEAAAD7/QQEAQH/AP//Af//AAMAAP4AAQEAAQABAP//Av8AAQD/AgEA///+AAAB//8AAf//AP//AgD7/AIDAgEB//4AAQEBAQD+/wEBAQEBAQH/AQH+/gEB/wAA/////gEC//3//wEAAP0AAv8AAf//AP78AAMDAQAAAP8AAAAB//4CAP//AQABAAID/wAA/wECAv8A//8AAP8AAQD/AP8CAQH//gEBAP8B//v9AgQD//7/AAH/AAIA/gACAP8BAQAAAQD/AQD+AAABAP7/AgIA/wEBAAH//wMB/wEA//8AAQIA/vz6AAQCAQABAgIBAAD//v4AAQD/AAID//8AAAAB/wD//gAA/gAA/wEBAQH/AAMAAAL//wD/AAH//wAAAP8A/wAAAAABAPz/AgIBAAAB//8BAAABAv8BAQD//v/+/wIBAP/+/wEAAQEA/wAB/f4AAAECAP8AAQH/AQEAAP/+AP///wD/AQH/AAEBAf/5/QUDAwD+AAH/AAECAgAAAQAAAQH//////wIAAAD+/gEA//8AAAD+AQL+AAEAAQH+/wEA/wD/AAIA/wEA/fz9BAQAAAH/AP//AQEAAQD//QAAAAABAAIB/wD//gD/AAIBAgL/AAH/AQH/AAMCAAAAAQH+/v//AAL//f8A/P8DBP8AAP//AgMC/wABAP8A/////wEB/wABAP8AAQEA/wAA///+AAIBAAABAAAAAf8AAP7/AP3+AgMCAwEA///+/gAB/wABAAEA/wAAAQEA//4AAAEAAAD//////v8CAP8BAf8CAf////8AAP79AwQBAQD+AgIAAQEAAQL//QAA/v0AAAABAAABAQD/AAEAAAAAAAEAAP8AAQIB/wAB/wEAAP/+AAL/AgD/AQH/AQD/AwD/AgAAAP7+AQD+/wAAAQD+AAEAAAAAAAAGCgQCA/78+vHy+wsTFAXw4+7q4un2BiQe+ebe5hY1OCgVFA7l0NXpGSLv4/b5ARAeH/ne9iZJOfbW3u4A8c/e8fAGEvnyBxkiKicN4srbABEKAv39BAkPEgUCAvDm9wgKAAIE8NrtEBIDBREI8/D2+AocD/bo7gYRCAX97/D+EiMkFAHw7fD19PX4+fwIDAgCBAP68fkDChEPBQD9/AMFAAH/9e/9+e72APz6/g0fIRT95+n2+wMLDhEOCv7y9f736OHp+xEeIxsSCQL/+fL8Cf3r7fT0/AEACBQTFBEA9fnz8Pn7+P8HCg0OCgICAfn5BAb8+/z17voGCxMSBf3y6/j9+vTv/REPCQ4OBwMDBQT78+7t9f367vD7/vsCEBkUDRESCPn2AwPz9AQHA//19QwVAezu7+fq+gcKBP8LEAwPFAwE/vr28Ons+wkH+/Ly+gIEBAoMCAD9+wEF//Xz+AAEBwgJDQr7/v33+wgKDAT8+/r4+v0IDgsF+en2BQUGCQMEBgoG/fr7+P4CAQkK//7/+O7s+AT99/z9/P3+BAYDAPz8AwH+CRIKAvn2+P8HCAkJAf7+/P39/v8BAv/59/f+CAYEBQYB/fz8+vb4/wQBAQX++wQQDgf/AwcJDAsB+f0DAf39//n8AwH5/AIF/fr9Av/7AgsKAfj19fr/AQQJBf4FCwUGCQT39wAFAvv6+vXw8fUFExURDw8LBf/9+vn06+nr9gkL//j4AQ0TDgoC9vwA+fsBAP38/QUKBwcF//z+BAsJBPv09PHx/wL+CQ4JDRALCAcEAwH57u72+vz+/v349PgBBwUIERIB+gAC//r18PD4AwUEAv4FEQ8KBgH//gAA9PT9AQwN+Obr+gMEAfz3+QAKCf3z7/X/AgABBg0L/fsECggICQsIA/n49/n6/gEDBQcD+/X39v4IBPf1+QIGBQYD+gADAwUE/P8B/wADBAMAAwT78vkGBfz/BgP/AwkPDwT28PL09gUN+O36CAsF/QAHExYOCwwJ+e7x9O/z/gL++ff9AP77+AASDPoBEQ0IAfj6APj8EiAaBfgEEAr87+Tk7vn+//n4AAUCBBEWFhENB//49/z//PDt9fr7/QEDAfz2+AMGBQUFBQkH/Pf2+f38/wcE9vgCAf0CBgL9AAH+/gQHBgICAgT++wAFBAkLA/r08PP6AQcD/v8BAgEBAf7/BAMDAwEDAv/7/P8FCAYD/vb0/AL//gEDBwcDAQMFA/77/Pn4/P8AAgAAAQAABAIBAgEAAwAAAAEBAAD+/AIFAgAB/wAAAP4CAwD/AQL//wABAQEA/v8AAQAAAAH/AQEC/v4B/wACAAABAAAB/v4BAAAAAQH/AQIAAf/+/wABAP8BAQAAAP//Af8B/wACAP4AAf7/AAEAAAAA/gAAAAEAAAAC/vv+AwQDAf8AAf//AQACAf7/AQEA//4CAf//AAABAP///wAB/gECAAAAAAAA/gABAAABAAAAAAD///4BAQEBAQH/AP8AAAEA/gAA//8AAgEBAP8AAP7+AAACAAAB//8BAQAA/v8BAv/9+wIEAwL//gAB//8AAAAAAgIAAP4AAv/+AP//AQAAAf8DAP0BAf4AAQEA//8BAP///wABAAD//QEAAAL//wEA/gABAQEBAAH//v3/AgIBAf8AAAD//wEA/gEB/wEC/wABAP//AAEC/vz8AAUDAgD//v8BAf8BAQAAAgD/AP8AAf//AP8A/gAAAAECAP//AAH//wACAP7/AQH/AAH+AAEB/wEA//8AAAIAAP8AAgD/AP//AAEA/////wABAAEA//8A/gAAAAMB/wD/AAL/AAAA//39BAQBAAACAAEAAAEA/wD/AgD8/wIAAf79AAD/Af/+AgD/Af/+AwD9AAD+AQH/Af8AAP8BAf8AAAABAf7+/v8BAQD+/wAAAAABAQD+AP8AAgAB//7/AAACAf7/AAIB//8BAAIA/wD/AP/7/wQFAQEAAQH/AAEBAQH+//8BAf8AAQAB/////gEB/gEC/gAB//8BAP8CAAAAAAEBAQAA/wAAAAH/AgD/AQH+/wH/AAH/AAEBAAAB/wEB/wEC/////wD/AQH+AAIA/wEA//8BAAEB/foAAwEEAP0AAQEB//8A/wAB/wEC//8BAQD/AP/+AQEAAAABAf8AAP8AAAAAAAEB/wACAQD/AAD//v8AAAAA/wAA/v8BAQEAAAEBAP8BAQD/AAACAQAAAf7/AAD/AAECAAAB//8BAP8A//v+AwQAAv/+AQD+AP8AAAEA/wAAAAD+AAEAAQEB//0CAAD/AQL//wAA/gEBAAH/AQH+AQIBAQEAAP//AgD/Av/9AAEAAP8AAv7/AgABAQD+/v8A/wAAAQABAQL/AAH/AAD//wAAAAABAP7+AgEDAv8BAAAA/wD//v4CAP8BAf//AP8AAgIA//8BAgL+/wIA/gAA/wEB/wABAP8AAQAA/wIB/wH//wEA/gAAAAEBAP8AAQAAAwD+AAABAP8BAQD/AP8AAAIDAQABAP//AP8BAQH//wD9+gAEAf7/AAAAAAH//gEBAf/+AAT//gEBAQD/AP/+AAABAf4BAQD///8B//8B//4CAQAA//7/AAH//wD/AAAA/wD/AAABAgAAAgD9AAIBAP7///////8AAAD/AgAA/wEAAf8AAQH/AQP++v8EBQMA/wAAAgEAAAAAAf/+AgD/Av/+/wECAP//Af8AAAEAAP8BAP///wD+AQH/AgH//wABAf7/AgABAP//AAH//wAAAP8BAQEAAf8A/wAC//4A//4A/v4CAQEBAQEA/f8A/wACAf/7/gUEAAEA//8BAP//AAEAAAD/AAEAAQABAAAAAQEAAf//AAD/AgD+AQAAAAH//gAC/wACAAABAQD/AAEA/wEB//8A/wAAAAMA/wEB/QACAP4AAAABAAD+/gEA/wAB/wAA/wIB/wIAAQD8/gMDAf8AAf8AAP/+AAEC/wEC//8B//8CAf8AAAD+/wD+AAIAAAH//gEB/wEBAAEBAP8BAAAAAP8AAv7/AAEAAf///wD/AQAA/wABAQEAAgD/AAL//wAA//4BAf4AAv//AQICAAEDAf/8+wAEAwD/AgIA///+AgAAAgL/AAECAPwAAv8AAP7/AAIBAQEA/v8A//7+//8CAQABAP8AAQD//wAAAP4AAQH//wAA/gABAP7+/wH/AQIBAQL//wL+/gD//wD/AQAA/wABAP8A/v4DAP4A/fsCAgACAP8A/wEC//8A/wEB/gABAAEBAf7/AP8AAP//Af8AAAD/AAH/AAIA/wEDAAUCAAL/+PwDBQcLAPf9AQcJ/Pf68+rs7/Hs7PcGJisC9w0GBxgLAg0A+RAI1NYGC+ftETA0JgwF+d/e/fra1/0gHQAJGg37+PsGAOfd6Aoh/PAXHAsXFvDkBAbi5fjx+QXr4Q0nDfX/BwcKDwoAAgsE+e7k7gwQ/PgBAf39/hIoGvTd4/n78Pj79v8MGCYZAQEIAPr7/v/29fz7+f8FBwL9BwsBAv/2/AP/CRIPDhIE9PPy5+Xt8PYEDAsIAf4JFA0GCAj99e/r8vv+BREUEAcHExP/8PX49vT5//j8DxwXCwP8/wcC69/l+ggA8/gGFREJBvvv8e/r7PQEDwf9+/f1+f0GDxYWDgH7AAgD+/bp6wAJBgb//v/9CRcM+vT2/xEcFwj87OLi7P4G/wgcIRgJ/v3+/fwGCvjh4/MOGgv1+QQJBfr3/v75+fz+BgcCAgT89Pf+AAEICAIJCQD+AAL77/D8AwgFAAYLA/rw9gYG/AIC9/YEFBUNCQsPCQD9APny6NbqHx4AAgD1AQoGBQQF//T5BgcIBwP8/wkF9O3v8gMTGBEKBwP7+/v28/D0/gcCAwUA+fsBAfv4/gAAAwUFBw4PCgP+8+/w49Th/RAZFhEWFhIMBwIDBgT76+Ls9/T0/P8DBgMC//n7BAgE/wIEBAH3AA786vb48v0UJR0I/vv18vLw9fb7AP7/BQP/9/sHCQD//vsABQH//P8BAgMICPz5AgUHCQQA//n5/fjz8fL5AgYFAwcFAQQHCwoA/AQDAwsJBQL7+Pv6/wH///3+AgQEAf4AAQMCAgMEAgMDAQECBgf/9vf5+wEEAgAAAQL+/Pr6/gIFBQQDBAMA/wD9AP/9/wL//gD/AAMCAAEAAAEA//////7+AAIAAAD/AAD//wH//fsCAwIBAP4AAgEBAP/+AQAAAQABAf///wABAAH/AAIBAAAAAAH/AAAB/v8BAQEAAAAAAQH+/gECAAAAAgH+/gEBAAEAAAD/////AgL//wEBAAABAAD+AAEAAAEA/gIB/gAAAAACAf37AQUDAf//AAAA/wIC//4BAf4AAf//AQABAQABAP8BAv8AAf8AAAH///8BAf/+AQIBAAEAAAEAAAD+/wAA/wEAAAABAgL//v8AAQAAAAEAAQH///7/AAD/AgD+AAEBAQD/AP8AAAEA/fwBBAIBAAAAAQACAAEB/v4AAQEAAAIB/QAB/wABAP8BAf//AP/+AgD/AP/+AQIA/wAAAAAAAP8AAAD/AAEA/v8CAf8AAP8BAQAAAAH//v8BAAAAAAAA/wH//wIC/wAB/wAC/wAAAAD8/QEFAQABAP7+AgEBAP8AAQD///8AAQAA//4BAf8AAf8C/wEAAAEB/wAA/wD//gIA/v8CAv8AAQH/AP4AAf7+AAEAAAECAP4AAAABAQAAAQD//wEBAQH//gABAP//AAD+AAAAAQAAAfz7AwMBAgH/AAD//wABAP//AAEB//8DAP4A//4CAP8CAv8BAAD//wEAAgH//gH//wAA/wABAf8AAf//AgD9AAABAf7/AgL/AAH+/wIC//4AAQABAf7/AQH+AP//AgL//wD/AAL/AAD8/AMEAgD/AAD/AQD+AQH/AAABAPwBAwH+Af/9AAL/AQMA/QECAP8AAgEAAf8AAQD/AAD/AQAAAAAAAAEA//8BAAAAAf4BAwD/Af//Af79AgEBAP4AAP7+/wAAAP8BAwABAv////4AA//6/wMDAgH/AP//AQEBAAACAAEB/f8BAAAAAQH/AAD//wH/AP//AQAAAf4A/wABAAABAP//AAEBAP8AAQL///4AAP8AAP8CAQABAP8AAAEAAAAAAQEAAQAA/gAB//0AAAEAAAAAAQL/Av/7/QICBAH////+AQH//wH//wEBAQEBAP8AAP///wABAP8A/wABAAD//gEAAP8AAQIA/////wD//wABAAAAAAACAgAAAAD//gECAAAA/wAB/gABAP//AQD+/wABAAD/AQL//gACAf//Av/9/gQEAgH+/gEAAf8AAf//Af/+AgH/AP8AAQD/AP8AAP8AAAD/AP4AAAIC/wAC//8AAAAB/////wEAAP8AAAIAAAD/AAEB/wABAP4AAf8BAQECAAEAAAH//QAAAQIAAQAA/wD/AQL//wD7/QMEAQL//wICAQH//v///wIAAQIA/wD//wEAAQIAAf//AAD///8AAgD/AP7/Af/+AAEBAAIA/wAA/v8BAQD//gEBAAABAv//AQH/AAECAP//AAMA/v7/AAAAAAIAAQEAAQEAAv////v8BAQCAf8AAv8AAgD/AQD///4CAf8AAf8AAP8AAAEAAQH+/QEBAP8A/gAA/wACAf8CAv/+/wIBAAAB/wD/AAD+AAH+AQH9AAMA//7/AgAAAQD/AQEA/v8AAQAA/gIEBP/+AAAAAAAAAPz6AgYCAAEB/////wEBAQH//gEB/QD//wEC/v8AAQABAQD///8AAf8B//8CAf8AAAAC//8AAgAAAQAAAP/+AP///gABAP8DAf7/AQAA//7+/wIAAQECAP//AQEC/wAAAf8AAQH/AQEB//38AAICAf7/AwD/Af8AAf//AwD+//8AAP//AQL/AQIB//4AAQD//gEBAAIB//8A/wAA/v//AP///QABAP4BAQAA//8BAQAA/QABAAAA/wAC/wEA/wAAAAABAP8BAf//AgABAQEAAwQDAQD6+P4LEQn6+wEGBAP+6eHu8+zq4t79IyUPERsR/vXx+AsUCgkH+vUCEAXm3PIIBgwcFf8EGBECDQbt7PX48+3r5t7uAAEPICM1SSzy0Nrv7dnb7QcJ6uIAIjs/KAfw7/sA/Ova4vP5+/7+CRYP+/UCBwQGBAYNCgIE/PP7CQsDAAHy5fP++OvoAR4UBAUJDRMbIhkB7+vu6+jzAQsUBe/q+woPCw8MBQr/6eTk7gMOEREIDxgNAvv0+Pz28/Lw9vr6AAcD/gYTGhcK+/X09Pz66Oj8CA8VCwYK/OjsCxYA9fv39f//8/H9Dw3++v4BCQ4J+errBRoYERETDgT89vHy+PT4Bf3s8PwECgn9BBkWAwH78vb+//zv8QsXDwUGDxQL/vr37uPsAQD19fsBBAH+BQoHAv36+/nx9QQKBQMGBQEDCQoKDQ8P/ODZ8g0WEggDBAcMDwoFAffv9fnw4tvwDREHAAMOFBAODAsK/vPz9fz/+fsHCwL48/r7+f788/b59gEPEhITDgoNCwX88Obk7/r/AP//AggOBvbs8gIOBvz8/f4EBgL7+AUPA/T9ChAMCgwNB//39ff39Pn/BA0LAPn38PD6APzy9AUL+/gA//4CA/v5/P0EEBMUFAwGA/z5/P369vT3/v77/P36/gcE/wIDBQoJCAkHAgD8+PD0AQoKCwYEB//2+P3+AwQICgYBBQoKBQUHAfn69vLz+gULAfbr6voIDA4LA///AgDw7vf8/gIJDAgBBAH59vj29vwJEAv++wMKCgYA/wD99ern8v4ICwoLCAUBBA0TCfz7+PHs5eT6ExoUB/bx/Q8QBwIA/QMC/v759vwC//n7/Pr19vwKFxoVExEJ/fLu6unt9f7//PwECAUHCwT9/gEECAUDBAH/AP/8Af/7/gUHBgUFBwQC/v4CAPn9AgH//f7++fsA//8CBQUDAQAA/gD//f78AAD//gAB//39//38/P8AA///AwT/AAEAAQMCAQH/AQP+/QH////+AQL+AQMAAAADBAH/Avz7//8BBQIBAf4AAQEBAP4A/PkFDREH+fD1/AAA+/v+//4ABP/6BxQVEgHr5fcOCPLw/QoOAvf///n4+/4CBAIBAgIDAQEBAP38AQAGCgwKCAQGB/np9QL89wACAgP++P8FAPf1+wEFAQAECQ0J/PwB+/n8/P4AAP8AAP//AQIBAwH+AgMCAv8B//8BAfr9AQACBAQDAgECAQICAf77/AIDA//9/v7/AQAAAgH//wH/AAIA/gAC/////wEAAAACAAAB/wABAP8CAf8AAP/+AAAA//8CAAAAAP8AAP/+AQEA/wH/////AAIA/v8BAP8CAv7/Af/+AP/+AAEAAQEAAgH+AAEA/fwABAQBAAH/AQEB/QACAP8AAAAAAAABAQACAP7/AP8A/gACAAAC////AAAA/wEBAAH/AAEBAAABAAAAAAAB/wD///8B/wABAQEAAf//AQD/AQEAAP8AAAECAP8A//8DAf8BAf4AAv39AAMDAgH+AAAB//8B///+/wAAAAEAAAAA/wEB/f8BAv////8BAP4AAf//AQACAP8BAQEA//8AAQD/AAL//wP//wMAAAH+AAH/AAIAAAAAAAD+AAECAQAAAf//Af//AAD//QECAf78+wEEAgEA/v8DAf8AAgD/AQMB/wEAAP///wAB////AQIB//8AAQEA/v8C//8BAAABAAEAAAEA//4AAgD/AQD/AQD9/gACAP8CAQAAAAAA/wABAP4BAAD/AAABAAAAAAIAAQAAAQEAAPz7AQMDAv/+AQAAAf8AAAAAAQIC/gAA/wEAAAAA/gABAAABAQD+AAEA//8AAAH/AgAAAP/9AAEBAQEB//8BAAAAAAAA/v8BAQH/Af8AAAD///8CAf0AAf8AAv8BAP8BAv7/AQICAP7///z/BAIA/wD+AAAAAAEAAQAB//4CAf//AgD+/wEB/wD//gH//wL//wL+/wH//QEB/f4BAf8BAQEAAP8BAf//AAAAAf4AAAEA//8AAAABAQAAAAEAAP///wH//wEBAAH+AAH//wH/AAABAPz9BAL/AgACAQD///8BAP4CAf8BAP7/AgD+AQH/AAH/AAAAAAAAAAAAAAH/AAL//gEB/wAAAAEBAf/+AAD//wEBAQAA/wEAAAH//wIBAAH9/gAAAAL+/wIAAAMAAQH+/gEA/wIAAAL/+wAFAgEA/v///wH//gAC/wD/AAAB/wD+AQH//wIA/wEAAAMCAP8AAQD//wAAAQH+/wD//gEAAAIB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" },
+  c17: { label: "Real record · burst suppression", who: "Man, 85", dose: "propofol 3.0 µg/ml", vcase: 17, n: 7664, q: 0.25, x0: -37,
+    bis: [19,20,20,21,22,21,20,20,19,19,18,18,17,16,16,15,14,14,13,13,14,14,15,16,16,17,17,17,16,16,15,14,14,14,14,14,14,14,14,14,14,15,16,16,16,16,16,16,15,14,14,14,14,14,14,14,14,14,15,16],
+    sr: [55,53,52,50,49,50,52,53,54,56,56,58,60,61,63,64,66,68,69,69,68,66,65,63,62,60,60,60,61,62,64,66,67,67,67,67,67,67,67,67,66,64,62,61,61,61,62,63,65,66,67,67,67,67,67,67,67,66,64,62],
+    d: "AP39/QEJBwb58fgE/gH/AQYB+fn59wIFCQUC/gYDAP/7/P/9+v/8/v8GAQH+/wAB/AEIBQIDBf/89vz+AQIFBQL8/gT8+/sC/f79BAEBAAUC/fwCAvwEBQX//f4KBwP//v/+AgMEAQMA//0AAAD8AAD+/v8EBAL+BPz9/gD/Av//AP8D//79APwCAAICBQEC//0A/QEAAwMFAwT9/fz///78AAL+BQQFAgD+AgAA/wD//v7/AP4DAAD+BQECAgYCAAD5+/8CAAYDAgAE/v39BQMBAP///QAAAv7//QICBQEA//8A/gAABP///gP9/fwC//4AAv4ABP4C/gIBBQIBAAIB/v79/fwDAAEBBQAC/gD+AQAAAf8CAQL/Av4CAQH/BAL/AwIB/gH+AQAB//79AgABAfwCBAD8Av8EAAH+AgIE/vwAAgH+AP0D/wQCAv38/QACAQAAA/4B/f8AA/v/AwH9/wL+/P4C/gEAA////gEDBQL8/v0BAP/9BAAB/wEAAgIBAf0AAQT+AAEF/gP/AAABAQIC/gEBAf0B/wMABP/8AQT+/wIAAf8AAAP+AAED/f4C/wUC/fwB/AQA/wED/wX/AP78/gD9/wT7AAEBAQH/AQH9AQL/+wD/A/0A/wP+/gEB/gEEAAH+//8B/v/9AAEA/wEC/QH/AgEDAAD/A///AwH+AQT9BQL//QL/AwADAQEA/v7+//8E/wICAP8D/QAFBP/+AAEGAQT9/v0DAAD+AQD+/wMB+QD+AAEB+gEAAAABAAEC/gH//v0B//////z/Av//AAD+Af4D/gD/Af4B/wICAAH/Av8CAQIAAP4A/wEA/wIB/f4DAAEBBP7/AQP+//4BAf4A//8AA/wBBAQB/f3//v0B/gAAAAII/wAA+f4GAwEB/gL/AP8B/QD/AgD/AP8A/wMBAvz+/wL7/wD+/gD+AQP+//4AAwcBAfz7+vwBAf7///0D/gD+/vwA/f4AAQH/AgMF/gD8//4D/wIAAgH+/v8BAAIAAfwA/QAAAgAAAP4AAQMCBP8D/gH9/gEEAQL8/AQBAwD//gL9Af8BAP7/AP4ABP8BAAD+AvwA//8BAf8CAvwB/v7/Af8B/QD/AAIAAgMDAAL+AwH+/wP+AAD+AP8BAAD/A/8C/QD/AAEDAP78/QL/Av78+wYCA/8CAQP//wT7+/z9+wMAAf4C/wIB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" },
+  c4889: { label: "Real record · propofol", who: "Man, 34", dose: "propofol 4.0 µg/ml", vcase: 4889, n: 7675, q: 0.25, x0: -29,
+    bis: [48,48,48,48,48,47,48,47,47,47,47,47,46,45,45,45,45,44,44,44,45,45,45,45,46,46,46,46,46,47,46,47,48,47,47,46,46,46,47,48,48,49,48,48,48,47,46,47,46,47,47,46,45,45,44,44,44,44,45,45],
+    sr: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+    d: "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" },
+};
+
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function b64bytes(s) {
+  const n = Math.floor(s.replace(/=+$/, "").length * 3 / 4);
+  const out = new Uint8Array(n);
+  let acc = 0, bits = 0, o = 0;
+  for (let i = 0; i < s.length && o < n; i++) {
+    const v = B64.indexOf(s[i]);
+    if (v < 0) continue;
+    acc = (acc << 6) | v; bits += 6;
+    if (bits >= 8) { bits -= 8; out[o++] = (acc >> bits) & 255; }
+  }
+  return out;
+}
+
+// Decoded once, on first use, and kept. The state it returns is what the engine
+// plays: label for the scope, play() for the signal, mon() for the monitor's
+// own BIS and suppression ratio at the same moment of the recording.
+const _real = {};
+function realState(key) {
+  if (_real[key]) return _real[key];
+  const R = REAL[key];
+  const b = b64bytes(R.d);
+  const x = new Float32Array(R.n);
+  let v = R.x0 * R.q;
+  x[0] = v;
+  for (let i = 1; i < R.n; i++) { v += (b[i] > 127 ? b[i] - 256 : b[i]) * R.q; x[i] = v; }
+  const at = (t) => Math.round(t * FS) % R.n;
+  return (_real[key] = {
+    label: R.label, comps: [], noise: 0, real: key,
+    play: (t) => x[at(t)],
+    mon: (t) => { const s = Math.min(R.bis.length - 1, Math.floor(at(t) / FS)); return { bis: R.bis[s], sr: R.sr[s] }; },
+  });
+}
 
 /* ===================== storage ============================================ */
 
@@ -1459,6 +1879,7 @@ async function saveProgress(p) {
 /* ===================== config resolution ================================== */
 
 function resolveCfg(cfg) {
+  if (cfg.rec && cfg.real) return { ...cfg, custom: realState(cfg.rec), ch: 0 };
   if (cfg.band) return { ...cfg, custom: BAND_DEMO[cfg.band] };
   if (cfg.casePos != null) return { ...cfg, custom: caseState(cfg.casePos) };
   if (cfg.combo) return { ...cfg, custom: COMBOS[cfg.combo] };
@@ -1568,8 +1989,11 @@ bootTheme();
 
 // Bump both by hand when the content changes. Without them a colleague who hits
 // a problem cannot say which build, and there is no way to issue a correction.
-const VERSION = "v30";
-const BUILT = "22 October 2026";
+const VERSION = "v31";
+const BUILT = "4 December 2026";
+
+/* One line on the home screen saying what this version added, and the module it opens. */
+const WHATS_NEW = { text: "The drawn waves now look like recordings, and two new modules play real ones and draw spikes and seizures.", open: "real" };
 
 const AUTHOR = "Dr Ganesh Sivasankara";
 const CREDENTIALS = "MD · FRCA · FCARCSI · Consultant Anaesthetist";
@@ -1650,10 +2074,49 @@ const SCOPE = {
   win: new Float64Array(FS * 12),
   wr: 0,
   cols: [],
+  epi: "",
   eng: makeEngine(3),
   t: 0,
   acc: 0,
+  // v31, measurements drawn on the trace: which element is running and since when, its last
+  // reading, the last four elements measured (their two ends as scope times, their label and
+  // its width), and room for the suppressed stretches found on each frame
+  elKind: "", elPer: 0, elT: 0, elLast: -1, elDur: 0, elAmp: 0,
+  calN: 0, calT0: new Float64Array(4), calT1: new Float64Array(4), calW: new Float64Array(4), calTxt: ["", "", "", ""],
+  sup: new Int32Array(64),
 };
+
+/* v31, a measured span drawn on the trace: a bracket under the record from xa to xb, each
+   end carried up to the trace, and the measure written beneath. It is placed from the
+   samples on screen, so it keeps clear of the trace at any gain: under the lowest point
+   of the record along the span and for `reach` pixels to each side of it. An end that
+   lies off the canvas gets no upright, and an empty label is not written. */
+function markSpan(ctx, win, start, n, W, H, pol, uvPerPx, dpr, xa, xb, label, tw, px, reach) {
+  const ca = Math.max(0, xa), cb = Math.min(W, xb);
+  if (cb <= ca) return;
+  const k = (n - 1) / W, last = start + n - 1, gap = 6 * dpr;
+  let low = 0;
+  for (let j = Math.max(start, Math.floor(start + (ca - reach) * k)), e = Math.min(last, Math.ceil(start + (cb + reach) * k)); j <= e; j++) {
+    const y = H / 2 - (pol * win[j]) / uvPerPx;
+    if (y > low) low = y;
+  }
+  const yb = Math.round(Math.min(H - px - 5 * dpr, low + gap)) + (dpr % 2) / 2;
+  ctx.globalAlpha = 0.55;
+  ctx.beginPath();
+  if (xa >= 0) { const y = H / 2 - (pol * win[Math.min(last, Math.round(start + xa * k))]) / uvPerPx; ctx.moveTo(xa, Math.min(y, yb - 4 * dpr)); ctx.lineTo(xa, yb); }
+  if (xb <= W) { const y = H / 2 - (pol * win[Math.min(last, Math.round(start + xb * k))]) / uvPerPx; ctx.moveTo(xb, Math.min(y, yb - 4 * dpr)); ctx.lineTo(xb, yb); }
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.beginPath(); ctx.moveTo(ca, yb); ctx.lineTo(cb, yb); ctx.stroke();
+  if (!label) return;
+  const xc = Math.max(tw / 2 + 3 * dpr, Math.min(W - tw / 2 - 3 * dpr, (ca + cb) / 2));
+  let lowT = yb;
+  for (let j = Math.max(start, Math.floor(start + (xc - tw / 2) * k)), e = Math.min(last, Math.ceil(start + (xc + tw / 2) * k)); j <= e; j++) {
+    const y = H / 2 - (pol * win[j]) / uvPerPx;
+    if (y > lowT) lowT = y;
+  }
+  ctx.fillText(label, xc, Math.min(H - px - 2 * dpr, lowT + 3 * dpr));
+}
 
 // The spectrogram fills one column every 0.25 s and holds 150 of them, so an
 // unprimed scope spends 37.5 s as a small block in the corner of an empty panel
@@ -1665,6 +2128,7 @@ function primeScope(cfg) {
   if (SCOPE.cols.length) return;
   const c = resolveCfg(cfg);
   const ch = c.ch ?? 0;
+  SCOPE.epi = c.epi || "";
   const step = Math.round(0.25 * FS);
   const buf = SCOPE.buf, win = SCOPE.win;
   // fill the ring buffer first, so no column is computed over silence
@@ -1685,12 +2149,12 @@ function primeScope(cfg) {
   }
 }
 
-function Scope({ cfg, trace = 104, spec = 104, onPause }) {
+function Scope({ cfg, trace = 104, spec = 104, onPause, blind }) {
   const traceRef = useRef(null);
   const specRef = useRef(null);
   const lastRef = useRef(0);
   const cfgRef = useRef(cfg);
-  const [ro, setRo] = useState({ pp: 0, sef: 0, bsr: 0, sqi: 100, dur: 0, amp: 0 });
+  const [ro, setRo] = useState({ pp: 0, sef: 0, bsr: 0, sqi: 100, dur: 0, amp: 0, bis: -1, sr: -1 });
   cfgRef.current = cfg;
 
   const NCOL = 150;
@@ -1724,6 +2188,10 @@ function Scope({ cfg, trace = 104, spec = 104, onPause }) {
       obs.observe(tc); obs.observe(sc);
     }
     primeScope(cfgRef.current);
+    // the type the measures are written in, and the width of the one label that never changes
+    const calPx = Math.round(12 * dpr), calFont = "600 " + calPx + "px " + MN;
+    tctx.font = calFont;
+    const supW = tctx.measureText("under 5 µV").width;
     const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const minGap = reduced ? 1000 / 12 : 0;
 
@@ -1736,6 +2204,17 @@ function Scope({ cfg, trace = 104, spec = 104, onPause }) {
       dt = Math.min(dt, 0.1);
       const c = resolveCfg(cfgRef.current);
       if (c.paused) { lastRef.current = now; return; }
+      // a seizure begins eight seconds after its pattern is chosen, wherever its 36 s cycle had got to
+      if ((c.epi || "") !== SCOPE.epi) { SCOPE.epi = c.epi || ""; setEpiAt(SCOPE.t); }
+      // An element screen. The clock is moved on to 0.4 s before the next element, so the first
+      // one arrives at once, and each element is then measured once, when the whole of it is drawn.
+      const tk = c.transient && TRANSIENTS[c.transient.kind] ? c.transient.kind : "";
+      const tp = tk ? (c.transient.period ?? 3.0) : 0;
+      if (tk !== SCOPE.elKind || tp !== SCOPE.elPer) {
+        SCOPE.elKind = tk; SCOPE.elPer = tp; SCOPE.calN = 0; SCOPE.elLast = -1; SCOPE.elDur = 0; SCOPE.elAmp = 0;
+        if (tk && tp > 0) { let nx = elementStart(SCOPE.t, c) + tp; while (nx < SCOPE.t + 0.4) nx += tp; SCOPE.t = nx - 0.4; }
+        SCOPE.elT = SCOPE.t;
+      }
 
       const nNew = Math.floor(dt * FS);
       const buf = SCOPE.buf;
@@ -1758,8 +2237,31 @@ function Scope({ cfg, trace = 104, spec = 104, onPause }) {
         if (SCOPE.cols.length > NCOL) SCOPE.cols.shift();
         let mx = -1e9, mn = 1e9;
         for (let i = 0; i < win.length; i++) { if (win[i] > mx) mx = win[i]; if (win[i] < mn) mn = win[i]; }
-        const el = c.transient ? measureTransient(win.subarray(win.length - Math.round((c.window ?? 5) * FS))) : { dur: 0, amp: 0 };
-        setRo({ pp: mx - mn, sef: sefBand(psd), bsr: measuredBSR(win), sqi: signalQuality(win, psd), dur: el.dur, amp: el.amp });
+        // An element is measured once, on its own stretch of the record, when the whole of it and
+        // 0.15 s after it have been drawn. One whose caption gives a single excursion (a slow
+        // wave's down-state, a spike's width) is read by that excursion. The reading stays in the
+        // readout until the next element has been measured.
+        if (tk) {
+          const spec = TRANSIENTS[tk], PAD = 0.15;
+          const s = elementStart(SCOPE.t - PAD, c);
+          if (s >= SCOPE.elT && s > SCOPE.elLast) {
+            SCOPE.elLast = s;
+            const i0 = win.length - 1 - Math.round((SCOPE.t - s + PAD) * FS);
+            const m = i0 >= 0 ? measureTransient(win.subarray(i0, i0 + Math.round((spec.window + 2 * PAD) * FS) + 1), FS, !!spec.measures) : { amp: 0, dur: 0, from: 0, to: 0 };
+            SCOPE.elDur = m.dur; SCOPE.elAmp = m.amp;
+            // on the quiet record its width is also drawn under it, and goes with it across the screen
+            if (m.amp && c.state === "quiet" && !c.custom) {
+              const k = SCOPE.calN % 4, at = SCOPE.t - (win.length - 1 - i0) / FS;
+              SCOPE.calT0[k] = at + m.from; SCOPE.calT1[k] = at + m.to;
+              SCOPE.calTxt[k] = Math.round(m.dur * 1000) + " ms";
+              tctx.font = calFont;
+              SCOPE.calW[k] = tctx.measureText(SCOPE.calTxt[k]).width;
+              SCOPE.calN++;
+            }
+          }
+        }
+        const mon = c.custom && c.custom.mon ? c.custom.mon(SCOPE.t) : null;
+        setRo({ pp: mx - mn, sef: sefBand(psd), bsr: measuredBSR(win), sqi: signalQuality(win, psd), dur: SCOPE.elDur, amp: SCOPE.elAmp, bis: mon ? mon.bis : -1, sr: mon ? mon.sr : -1 });
       }
 
       const W = tc.width, H = tc.height;
@@ -1777,17 +2279,53 @@ function Scope({ cfg, trace = 104, spec = 104, onPause }) {
       // Clinical EEG is drawn negative-up. The engine emits physiological
       // polarity, so the display flips unless the user asks for positive-up.
       const pol = c.polarity === "pos-up" ? 1 : -1;
+      const start = win.length - n;
+      // v31, measurements drawn on the trace. On a drawn burst suppression, every stretch that
+      // stays within 5 µV for half a second or more is found on the samples on screen, and on the
+      // half second before them so that a stretch leaving the screen keeps its mark. Each gets a
+      // band 5 µV high under the trace, and a bracket beneath it once the trace is drawn.
+      const nSup = (c.bsr ?? 0) > 0.005 && c.bsr < 0.99 && !c.custom && !tk && c.state !== "quiet"
+        ? suppressedSpans(win, SCOPE.sup, Math.max(0, start - Math.round(0.5 * FS))) : 0;
+      if (nSup) {
+        tctx.fillStyle = tint(P.accent, 0.3);
+        for (let k = 0; k < nSup; k++) {
+          const a = Math.max(start, SCOPE.sup[2 * k]), b = SCOPE.sup[2 * k + 1];
+          if (b <= a) continue;
+          let hi = -1e9, lo = 1e9;
+          for (let j = a; j <= b; j++) { if (win[j] > hi) hi = win[j]; if (win[j] < lo) lo = win[j]; }
+          const yc = H / 2 - (pol * (hi + lo) / 2) / uvPerPx, hb = 2.5 / uvPerPx;
+          tctx.fillRect(((a - start) / (n - 1)) * W, yc - hb, ((b - a) / (n - 1)) * W, 2 * hb);
+        }
+      }
       tctx.strokeStyle = P.ink;
       tctx.lineWidth = Math.max(1, 1.2 * dpr);
       tctx.lineJoin = "round";
       tctx.beginPath();
-      const start = win.length - n;
       for (let i = 0; i < n; i++) {
         const x = (i / (n - 1)) * W;
         const y = H / 2 - (pol * win[start + i]) / uvPerPx;
         if (i === 0) tctx.moveTo(x, y); else tctx.lineTo(x, y);
       }
       tctx.stroke();
+      if (nSup || SCOPE.calN) {
+        tctx.strokeStyle = P.accent; tctx.fillStyle = P.accent; tctx.lineWidth = dpr;
+        tctx.font = calFont; tctx.textAlign = "center"; tctx.textBaseline = "top";
+        // every suppressed stretch gets its bracket, and the longest one in view the words
+        let best = -1, bestN = 0;
+        for (let k = 0; k < nSup; k++) { const len = SCOPE.sup[2 * k + 1] - Math.max(start, SCOPE.sup[2 * k]); if (len > bestN) { bestN = len; best = k; } }
+        for (let k = 0; k < nSup; k++) {
+          const a = SCOPE.sup[2 * k], b = SCOPE.sup[2 * k + 1];
+          if (b <= start) continue;
+          // a stretch still running at the right-hand edge has no end yet
+          markSpan(tctx, win, start, n, W, H, pol, uvPerPx, dpr, ((a - start) / (n - 1)) * W, b >= win.length - 1 ? W + 1 : ((b - start) / (n - 1)) * W, k === best ? "under 5 µV" : "", supW, calPx, 0);
+        }
+        // every whole element measured on the quiet record carries its width
+        const pps = (W / (n - 1)) * FS;
+        for (let k = 0; k < Math.min(SCOPE.calN, 4); k++) {
+          const xb = W - (SCOPE.t - SCOPE.calT1[k]) * pps;
+          if (xb > 0) markSpan(tctx, win, start, n, W, H, pol, uvPerPx, dpr, W - (SCOPE.t - SCOPE.calT0[k]) * pps, xb, SCOPE.calTxt[k], SCOPE.calW[k], calPx, 6 * dpr);
+        }
+      }
 
       const cols = SCOPE.cols;
       const se = rgbOf(P.specBg);
@@ -1811,7 +2349,10 @@ function Scope({ cfg, trace = 104, spec = 104, onPause }) {
   }, [NBIN]);
 
   const rc = resolveCfg(cfg);
-  const title = rc.custom ? rc.custom.label : ((STATES[cfg.state] || {}).label || "");
+  // a recording carries its own caption and the monitor's own figures; a drill
+  // shows neither, nor the name of the state, until the question is answered
+  const real = rc.custom && rc.custom.real ? REAL[rc.custom.real] : null;
+  const title = blind ? "Unlabelled record" : (rc.custom ? rc.custom.label : ((STATES[cfg.state] || {}).label || "")) + (cfg.epi && EPI[cfg.epi] ? " · " + EPI[cfg.epi].title : "");
   const chip = { fontFamily: MN, fontSize: 12, letterSpacing: "0.06em", color: P.dim };
   const sqiCol = ro.sqi > 75 ? P.ok : ro.sqi > 45 ? P.accent : P.warn;
 
@@ -1819,8 +2360,12 @@ function Scope({ cfg, trace = 104, spec = 104, onPause }) {
     <div style={{ background: P.surface, borderRadius: 14, overflow: "hidden" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "9px 13px 5px", gap: 8 }}>
         <span style={{ ...chip, color: P.ink, fontFamily: UI, fontSize: 12.5, fontWeight: 500 }}>{title}</span>
-        <span style={chip}>{(cfg.ch ?? 0) === 0 ? "frontal" : "occipital"}</span>
+        <span style={chip}>{real || (cfg.ch ?? 0) === 0 ? "frontal" : "occipital"}</span>
       </div>
+      {/* Always present, shown only beside a recording. This renderer places
+          children by position, so a line that came and went above the two
+          canvases would hand the trace's canvas to the spectrogram. */}
+      <p style={{ fontFamily: UI, fontSize: 12.5, lineHeight: 1.3, color: P.ink, margin: 0, padding: "0 13px 6px", display: real && !blind ? "block" : "none" }}>{real ? real.who + " · " + real.dose : "·"}</p>
       <canvas ref={traceRef} role="img" aria-label={`Live EEG trace, ${title}, ${Math.round(ro.pp)} microvolts peak to peak`} style={{ display: "block", width: "100%", height: trace }} />
       <canvas ref={specRef} role="img" aria-label={`Density spectral array, 0 to 40 hertz, spectral edge frequency ${ro.sef.toFixed(1)} hertz`} style={{ display: "block", width: "100%", height: spec }} />
       <div style={{ display: "flex", gap: 12, padding: "2px 13px 4px", flexWrap: "wrap", alignItems: "center" }}>
@@ -1831,11 +2376,13 @@ function Scope({ cfg, trace = 104, spec = 104, onPause }) {
             50 per cent in red beside a K-complex; the element's own duration
             and peak are the readout that screen is for. */}
         {cfg.state === "quiet" ? null : <span style={chip}>SEF95 {ro.sef.toFixed(1)}</span>}
-        {cfg.state === "quiet" ? null : <span style={{ ...chip, color: ro.bsr > 0.05 ? P.warn : P.dim }}>BSR {(ro.bsr * 100).toFixed(0)}%</span>}
-        {cfg.transient ? (
+        {cfg.state === "quiet" || real ? null : <span style={{ ...chip, color: ro.bsr > 0.05 ? P.warn : P.dim }}>BSR {(ro.bsr * 100).toFixed(0)}%</span>}
+        {real && !blind && ro.bis >= 0 ? <span style={{ ...chip, color: P.accent }}>BIS {ro.bis}</span> : null}
+        {real && !blind && ro.sr >= 0 ? <span style={{ ...chip, color: ro.sr > 5 ? P.warn : P.accent }}>SR {ro.sr}</span> : null}
+        {cfg.transient && ro.dur > 0 ? (
           <span style={{ ...chip, color: P.accent }}>{Math.round(ro.dur * 1000)} ms · {Math.round(ro.amp)} µV pk</span>
         ) : null}
-        <span style={{ ...chip, color: sqiCol, marginLeft: "auto" }}>Q{Math.round(ro.sqi)}</span>
+        {real ? <span style={{ marginLeft: "auto" }} /> : <span style={{ ...chip, color: sqiCol, marginLeft: "auto" }}>Q{Math.round(ro.sqi)}</span>}
         {onPause ? (
           <button onClick={onPause} aria-label={cfg.paused ? "Resume the trace" : "Still the trace"} style={{
             background: "none", border: "none", cursor: "pointer", padding: "0 8px", minHeight: 44,
@@ -1897,6 +2444,7 @@ const OUTBOUND = {
   "gundoc9.github.io/reading-the-clot": "https://gundoc9.github.io/reading-the-clot/",
   "gundoc9.github.io/cannulation-geometry": "https://gundoc9.github.io/cannulation-geometry/",
   "gundoc9.github.io/how-the-ai-works": "https://gundoc9.github.io/how-the-ai-works/",
+  "ganeshsivasankara.com/work.html": "https://ganeshsivasankara.com/work.html",
 };
 const DOI_RE = /\b(10\.\d{4,9}\/[^\s,;)\]]+)/;
 // render a line of prose with any doi inside it turned into a link
@@ -1928,6 +2476,29 @@ function Btn({ children, onClick, kind = "ghost", full, size = "md" }) {
     quiet: { background: P.surface2, color: P.ink, border: "none" },
   };
   return <button style={{ ...base, ...kinds[kind] }} onClick={onClick}>{children}</button>;
+}
+
+/* Spikes and seizures. A pattern rides on whatever record is running; the single spike
+   is shown alone on the quiet background, as the other elements are. */
+function EpiControls({ cfg, setCfg }) {
+  const alone = !!(cfg.transient && cfg.transient.kind === "spike");
+  const cur = alone ? "alone" : cfg.epi && EPI[cfg.epi] ? cfg.epi : "none";
+  const on = (k) => setCfg({ ...cfg, epi: k, transient: null, band: null, ...(cfg.state === "quiet" ? { state: "sevoflurane", age: 5, window: 8, scale: 400 } : {}) });
+  const drawn = cur !== "alone" && cur !== "none" && !EPI[cur].sourced;
+  const line = alone ? "One spike · width and size measured on published traces"
+    : cur === "none" ? "" : EPI[cur].label + (drawn ? " · drawn from the definition, no recording copied" : " · spacing and size measured on published traces");
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginBottom: 10 }}>
+        <Pill active={alone} onClick={() => setCfg({ ...cfg, epi: null, band: null, casePos: null, combo: null, state: "quiet", transient: { kind: "spike", period: 3.0 }, window: 4, scale: 300 })}>One spike</Pill>
+        {Object.entries(EPI).map(([k, v]) => (
+          <Pill key={k} active={cur === k} onClick={() => on(k)}>{v.label}</Pill>
+        ))}
+        <Pill active={cur === "none"} onClick={() => on(null)}>None</Pill>
+      </div>
+      <p style={{ fontFamily: UI, fontSize: 13.5, lineHeight: 1.45, color: drawn ? P.warn : P.ink, margin: 0, display: line ? "block" : "none" }}>{line || "·"}</p>
+    </div>
+  );
 }
 
 function Pill({ children, active, onClick }) {
@@ -2053,7 +2624,7 @@ function BandControls({ cfg, setCfg }) {
     <div>
       <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginBottom: 12 }}>
         {Object.entries(BAND_DEMO).map(([k, v]) => (
-          <Pill key={k} active={cur === k} onClick={() => setCfg({ ...cfg, band: k, transient: null, casePos: null, combo: null })}>{v.label}</Pill>
+          <Pill key={k} active={cur === k} onClick={() => setCfg({ ...cfg, band: k, transient: null, epi: null, casePos: null, combo: null })}>{v.label}</Pill>
         ))}
       </div>
       <div style={{ background: P.surface2, borderRadius: 12, padding: "12px 14px" }}>
@@ -2067,14 +2638,14 @@ function BandControls({ cfg, setCfg }) {
 }
 
 function ElementControls({ cfg, setCfg }) {
-  const kind = (cfg.transient && cfg.transient.kind) || "kcomplex";
+  const kind = (cfg.transient && !TRANSIENTS[cfg.transient.kind].epi && cfg.transient.kind) || "kcomplex";
   const spec = TRANSIENTS[kind];
   return (
     <div>
       <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginBottom: 12 }}>
-        {Object.entries(TRANSIENTS).map(([k, v]) => (
+        {Object.entries(TRANSIENTS).filter(([k, v]) => !v.epi).map(([k, v]) => (
           <Pill key={k} active={kind === k}
-            onClick={() => setCfg({ ...cfg, state: "quiet", transient: { kind: k, period: 3.0 } })}>{v.label}</Pill>
+            onClick={() => setCfg({ ...cfg, state: "quiet", epi: null, transient: { kind: k, period: 3.0 } })}>{v.label}</Pill>
         ))}
       </div>
       <div style={{ background: P.surface2, borderRadius: 12, padding: "12px 14px", marginBottom: 12 }}>
@@ -2096,11 +2667,18 @@ function ElementControls({ cfg, setCfg }) {
 function Control({ which, cfg, setCfg }) {
   if (which === "band") return <BandControls cfg={cfg} setCfg={setCfg} />;
   if (which === "element") return <ElementControls cfg={cfg} setCfg={setCfg} />;
+  if (which === "epi") return <EpiControls cfg={cfg} setCfg={setCfg} />;
   if (which === "bsr") return <Slider label="Depth · burst suppression ratio" value={cfg.bsr || 0} min={0} max={1} step={0.05} onChange={(v) => setCfg({ ...cfg, bsr: v })} fmt={(v) => `${Math.round(v * 100)}%`} />;
   if (which === "age") return <Slider label="Patient age" value={cfg.age} min={0.08} max={95} step={0.08} onChange={(v) => setCfg({ ...cfg, age: v })} fmt={(v) => (v < 1 ? `${Math.round(v * 12)} mo` : `${Math.round(v)} yr`)} />;
   if (which === "art") return <ArtefactControls cfg={cfg} setCfg={setCfg} />;
   if (which === "case") return <CaseScrubber cfg={cfg} setCfg={setCfg} />;
   if (which === "combo") return <ComboControls cfg={cfg} setCfg={setCfg} />;
+  if (which === "real") return (
+    <div style={{ display: "flex", gap: 8 }}>
+      <Pill active={!!cfg.real} onClick={() => setCfg({ ...cfg, real: true, ch: 0 })}>Real recording</Pill>
+      <Pill active={!cfg.real} onClick={() => setCfg({ ...cfg, real: false })}>Drawn version</Pill>
+    </div>
+  );
   if (which === "display") return (
     <div>
       <Slider label="Trace window" value={cfg.window} min={2} max={10} step={1} onChange={(v) => setCfg({ ...cfg, window: v })} fmt={(v) => `${v} s`} />
@@ -2166,7 +2744,7 @@ function Landing({ onStart, onSkip, onPrimer, band = "phone", tall }) {
   );
   const lede = (
     <p style={{ fontFamily: UI, fontSize: 17, lineHeight: 1.45, color: P.ink, margin: "0 0 22px" }}>
-      Fourteen modules on the raw EEG and the density spectral array, for anaesthetists learning to read
+      Sixteen modules on the raw EEG and the density spectral array, for anaesthetists learning to read
       the brain rather than the number. Everything above is live and running now.
     </p>
   );
@@ -2182,7 +2760,7 @@ function Landing({ onStart, onSkip, onPrimer, band = "phone", tall }) {
     <div style={{ background: P.surface, borderRadius: 14, padding: wide ? "20px 22px" : "16px 17px", marginBottom: 18 }}>
       <p style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: P.dim, margin: "0 0 11px" }}>Before you start</p>
       <p style={fact}><span style={dot} />{MODULES.length} modules, {mins} minutes, designed for separate sittings. It remembers where you stopped.</p>
-      <p style={fact}><span style={dot} />Every waveform is synthesised from published parameters. It teaches recognition, not acquisition, and it is not a patient.</p>
+      <p style={fact}><span style={dot} />Every waveform is synthesised from published parameters, apart from the short real recordings in the last module. It teaches recognition, not acquisition, and it is not a patient.</p>
       <p style={fact}><span style={dot} />Nothing is downloaded and nothing is sent anywhere. Your progress stays on this device. Links open in a new tab, and only if you tap one.</p>
       <p style={{ ...fact, margin: 0 }}><span style={dot} />Mapped to the ESAIC 2026 learning outcomes, but it cannot certify you against them.</p>
     </div>
@@ -2247,6 +2825,14 @@ function Home({ prog, onOpen, onSession, band = "phone" }) {
         </div>
         <ThemeButton />
       </div>
+
+      <button onClick={() => onOpen(MODULES.findIndex((m) => m.id === WHATS_NEW.open), 0)} style={{
+        width: "100%", textAlign: "left", cursor: "pointer", background: "transparent", border: `1px solid ${P.line}`,
+        borderRadius: 12, padding: "11px 14px", marginBottom: 14, minHeight: 44,
+        fontFamily: UI, fontSize: 14.5, lineHeight: 1.4, color: P.ink,
+      }}>
+        <span style={{ color: P.accent, fontWeight: 700 }}>New in {VERSION}</span> · {WHATS_NEW.text}
+      </button>
 
       <button onClick={() => onOpen(MODULES.indexOf(next), resume ? resume.pi : 0)} style={{
         width: "100%", textAlign: "left", cursor: "pointer", border: "none",
@@ -2348,9 +2934,10 @@ function ModuleScreen({ mi, pi, setPi, cfg, setCfg, onBack, onDone, narrow, band
         </div>
   ) : null;
 
-  const ctrl = pt.ctrl ? <div style={{ marginBottom: 14 }}><Control which={pt.ctrl} cfg={cfg} setCfg={setCfg} /></div> : null;
+  const ctrlTop = pt.ctrl === "real" ? <div style={{ marginTop: 10 }}><Control which="real" cfg={cfg} setCfg={setCfg} /></div> : null;
+  const ctrl = pt.ctrl && !ctrlTop ? <div style={{ marginBottom: 14 }}><Control which={pt.ctrl} cfg={cfg} setCfg={setCfg} /></div> : null;
 
-  const chans = (
+  const chans = pt.cfg.rec ? null : (
       <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
         <Pill active={(cfg.ch ?? 0) === 0} onClick={() => setCfg({ ...cfg, ch: 0 })}>Frontal</Pill>
         <Pill active={cfg.ch === 1} onClick={() => setCfg({ ...cfg, ch: 1 })}>Occipital</Pill>
@@ -2379,7 +2966,7 @@ function ModuleScreen({ mi, pi, setPi, cfg, setCfg, onBack, onDone, narrow, band
       <div>
         {header}
         <div style={paneGrid}>
-          <div style={paneStick}>{scope}</div>
+          <div style={paneStick}>{scope}{ctrlTop}</div>
           <div>{notesEl}{dots}{text}{look}{ctrl}{chans}{refLine}{nav}</div>
         </div>
       </div>
@@ -2390,6 +2977,7 @@ function ModuleScreen({ mi, pi, setPi, cfg, setCfg, onBack, onDone, narrow, band
       {header}
       {notesEl}
       {scope}
+      {ctrlTop}
       {dots}
       {text}
       {look}
@@ -2406,11 +2994,20 @@ function DrillScreen({ prog, persist, cfg, setCfg, narrow, only, onDone, band = 
   const [idx, setIdx] = useState(() => (only ? 0 : (prog.drill && prog.drill.idx) || 0));
   const [picked, setPicked] = useState(null);
   const [asked, setAsked] = useState(0);
-  const d = pool[idx % pool.length];
+  // A module check draws its questions in a fresh random order on every visit,
+  // so the same three no longer come up in the same order each time. In a check
+  // idx counts along that order; in the open drill it is the item itself.
+  const [order] = useState(() => {
+    const o = pool.map((_, i) => i);
+    for (let i = o.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const t = o[i]; o[i] = o[j]; o[j] = t; }
+    return o;
+  });
+  const at = (i) => (only ? order[i % order.length] : i % pool.length);
+  const d = pool[at(idx)];
   const load = (i) => {
-    const nd = pool[i % pool.length];
+    const nd = pool[at(i)];
     setIdx(i % pool.length); setPicked(null);
-    setCfg((c) => ({ ...c, bsr: 0, age: 40, ch: 0, art: {}, casePos: null, combo: null, transient: null, band: null, polarity: 'neg-up', window: 5, scale: 200, ...nd.cfg }));
+    setCfg((c) => ({ ...c, bsr: 0, age: 40, ch: 0, art: {}, casePos: null, combo: null, transient: null, epi: null, band: null, rec: null, real: null, polarity: 'neg-up', window: 5, scale: 200, ...nd.cfg }));
   };
   useEffect(() => { load(idx); }, []); // eslint-disable-line
   const answer = (o) => {
@@ -2437,7 +3034,7 @@ function DrillScreen({ prog, persist, cfg, setCfg, narrow, only, onDone, band = 
         <ThemeButton />
       </div>
   );
-  const scope = <Scope cfg={cfg} trace={sh} spec={sh} />;
+  const scope = <Scope cfg={cfg} trace={sh} spec={sh} blind={!picked} />;
   const body = (
     <div>
       <p style={{ fontFamily: MN, fontSize: 11, color: P.dim, margin: wide ? "2px 0 8px" : "14px 0 8px" }}>
@@ -2473,7 +3070,7 @@ function DrillScreen({ prog, persist, cfg, setCfg, narrow, only, onDone, band = 
         {only && asked >= Math.min(3, pool.length) && picked ? (
           <Btn kind="primary" size="lg" full onClick={onDone}>Finish check</Btn>
         ) : (
-          <Btn kind="primary" size="lg" full onClick={() => load(only ? (idx + 1) % pool.length : nextDrill(prog, DRILLS.indexOf(d), DRILLS))}>
+          <Btn kind="primary" size="lg" full onClick={() => load(only ? idx + 1 : nextDrill(prog, DRILLS.indexOf(d), DRILLS))}>
             Next record
           </Btn>
         )}
@@ -2524,6 +3121,8 @@ function BenchScreen({ cfg, setCfg, narrow, band = "phone", tall }) {
       <BandControls cfg={cfg} setCfg={setCfg} />
       <p style={section}>Waveform elements</p>
       <ElementControls cfg={cfg} setCfg={setCfg} />
+      <p style={section}>Spikes and seizures</p>
+      <EpiControls cfg={cfg} setCfg={setCfg} />
       <p style={section}>Combinations</p>
       <ComboControls cfg={cfg} setCfg={setCfg} />
       <p style={section}>The case</p>
@@ -2725,9 +3324,9 @@ function MoreScreen({ prog, persist, theme, onTheme, onShowIntro, band = "phone"
       {panel === "sources" && (
         <>
           <p style={{ fontFamily: UI, fontSize: 14.5, lineHeight: 1.55, margin: "0 0 16px", maxWidth: prose }}>
-            Every waveform here is synthesised from published parameters. It is idealised — the only artefacts are the
-            ones you switch on, and there is no electrode drift, no inter-patient variation and no pathology. It teaches
-            recognition, not acquisition. {REAL_RECORDS.links.map((l) => l[2]).join(" and ")} are where to see real records.
+            Apart from the recordings in Real records, every waveform here is synthesised from published parameters. It is idealised — the only artefacts are the
+            ones you switch on, and there is no electrode drift and no inter-patient variation. The only pathology is the drawn spikes and seizure in Spikes and seizures. It teaches
+            recognition, not acquisition. {REAL_RECORDS.links.map((l) => l[2]).join(" and ")} are where to see more real records.
           </p>
           {(() => { const els = Object.entries(REFS).map(([k, r]) => (
             <div key={k} style={{ background: P.surface, borderRadius: 12, padding: "12px 14px", marginBottom: cols > 1 ? 0 : 8 }}>
@@ -2759,7 +3358,7 @@ function MoreScreen({ prog, persist, theme, onTheme, onShowIntro, band = "phone"
             spectral array for anaesthetists learning to read the brain rather than the number.
           </p>
           <p style={{ fontFamily: UI, fontSize: 14.5, lineHeight: 1.55, color: P.ink, margin: "0 0 14px" }}>
-            Every waveform is synthesised from published parameters. It teaches recognition, not acquisition. It is
+            Every waveform is synthesised from published parameters, apart from the short real recordings in the last module. It teaches recognition, not acquisition. It is
             mapped to the ESAIC 2026 learning outcomes and cannot certify anyone against them — that paper defines
             outcomes only and sets no assessment standard. Nothing is downloaded and no data leaves this device. The doi and site links open in a new tab, and only when you tap them.
           </p>
@@ -2790,6 +3389,7 @@ function MoreScreen({ prog, persist, theme, onTheme, onShowIntro, band = "phone"
             <p style={{ fontFamily: MN, fontSize: 11.5, color: P.dim, margin: "9px 0 0" }}>{VERSION} · built {BUILT}</p>
             <p style={{ fontFamily: UI, fontSize: 13.5, lineHeight: 1.5, color: P.dim, margin: "12px 0 0" }}>Built with Claude (Anthropic). It wrote the code and the first draft of the text; every figure and source was checked by me.</p>
             <p style={{ fontFamily: UI, fontSize: 13.5, lineHeight: 1.5, color: P.dim, margin: "6px 0 0" }}>© 2026 Ganesh Sivasankara. Shared under CC BY-NC-ND 4.0: you may share it unchanged, with credit, but not for commercial use.</p>
+            <p style={{ fontFamily: UI, fontSize: 13.5, lineHeight: 1.5, color: P.dim, margin: "6px 0 0" }}>The real recordings come from the VitalDB open dataset and keep its own licence, CC BY 4.0. The details are under Sources.</p>
             <p style={{ fontFamily: UI, fontSize: 13.5, lineHeight: 1.5, color: P.dim, margin: "6px 0 0" }}>Spotted an error? Message me on LinkedIn.</p>
           </div>
 
@@ -3707,7 +4307,7 @@ const PRIMER_CARDS = [
   "lede": "The largest single thing you will see on a normal record, and the easiest to recognise once you have seen one.",
   "body": [
    {
-    "p": "A sharp negative component followed by a slower positive one, frontally maximal, and long. It measures 891 milliseconds here and peaks at about 117 microvolts, which is more than the whole propofol record you met earlier."
+    "p": "A sharp negative component followed by a slower positive one, frontally maximal, and long. It measures 900 milliseconds here and peaks at about 117 microvolts, which is more than the whole propofol record you met earlier."
    },
    {
     "h": "Long is the defining feature"
@@ -3760,7 +4360,7 @@ const PRIMER_CARDS = [
   "lede": "Sharp means short. It does not mean steeply drawn, and the difference is the whole point of this card.",
   "body": [
    {
-    "p": "One negative transient, measuring 141 milliseconds against the K-complex's 891, and peaking at about 78 microvolts."
+    "p": "One negative transient, measuring 140 milliseconds against the K-complex's 900, and peaking at about 78 microvolts."
    },
    {
     "h": "Sharpness is a duration, not an impression"
@@ -3926,7 +4526,7 @@ const PRIMER_CARDS = [
   "lede": "Pick up a landline and you get a dial tone. It tells you nothing about who you are calling, only that the line is open and the exchange is working.",
   "body": [
    {
-    "p": "Frontal alpha works a little like that. Once propofol has taken an adult past loss of consciousness, a rhythm of about ten cycles a second appears over the forehead, riding on much slower and much larger waves. On the record above the slow and delta bands carry about 89% of the power and the alpha about 11%, which is why it reads as a fine ripple on a long swell rather than as a wave in its own right."
+    "p": "Frontal alpha works a little like that. Once propofol has taken an adult past loss of consciousness, a rhythm of about ten cycles a second appears over the forehead, riding on much slower and much larger waves. On the record above the slow and delta bands carry about 86% of the power and the alpha about 11%, which is why it reads as a fine ripple on a long swell rather than as a wave in its own right."
    },
    {
     "h": "The rhythm changed address, it did not appear"
@@ -4065,7 +4665,7 @@ const PRIMER_CARDS = [
     "h": "How flat counts as flat"
    },
    {
-    "p": "The threshold taught here is under 5 microvolts peak to peak. On the middle setting the suppressed stretches measure about 1.7 against bursts of 96, so the difference stops being subtle once you know to look for it. Critical care and the ACNS glossary use under 10 microvolts for the same word. Two numbers for one term is worth knowing before somebody quotes one of them at you."
+    "p": "The threshold taught here is under 5 microvolts peak to peak. On the middle setting the suppressed stretches measure about 1.5 against bursts of about 75, so the difference stops being subtle once you know to look for it. Critical care and the ACNS glossary use under 10 microvolts for the same word. Two numbers for one term is worth knowing before somebody quotes one of them at you."
    },
    {
     "h": "The third setting is not more of the same"
@@ -4201,13 +4801,13 @@ const PRIMER_CARDS = [
     "h": "Why it moves the way it does"
    },
    {
-    "p": "Slow, large waves carry most of the power. So as a patient goes deeper and the record fills with slow activity, the line drops. As they lighten and faster activity comes back, it climbs. As orientation rather than as targets: around 20 Hz at emergence, around 17 when light, around 10 when deep. The record above is at about 10.3."
+    "p": "Slow, large waves carry most of the power. So as a patient goes deeper and the record fills with slow activity, the line drops. As they lighten and faster activity comes back, it climbs. As orientation rather than as targets: around 20 Hz at emergence, around 17 when light, around 10 when deep. The record above is at about 10.5."
    },
    {
     "h": "The catch"
    },
    {
-    "p": "It is a summary, and summarising costs you the picture. On this exact record 95% of the power lies below 10.3 Hz, but 50% of it lies below 1.0 Hz. Same signal, two lines nine hertz apart. Which of them you are shown is a choice somebody else made, and so is the frequency band it was measured over, which here is 0.5 to 45 Hz."
+    "p": "It is a summary, and summarising costs you the picture. On this exact record 95% of the power lies below 10.5 Hz, but 50% of it lies below 1.3 Hz. Same signal, two lines nine hertz apart. Which of them you are shown is a choice somebody else made, and so is the frequency band it was measured over, which here is 0.5 to 45 Hz."
    },
    {
     "h": "It is not the number on your monitor"
@@ -4497,7 +5097,7 @@ const PRIMER_CARDS = [
   "lede": "A half-seated headphone plug. The music jumps when the plug moves, and the jump tells you about the plug.",
   "body": [
    {
-    "p": "A failing electrode contact writes an abrupt step that then decays away, with a slow wander underneath. No brain process changes voltage in an instant, and the excursions run past 150 microvolts, beyond anything an anaesthetised cortex produces - both giveaways point at the contact."
+    "p": "A failing electrode contact writes an abrupt step that then decays away, with a slow wander underneath. No brain process changes voltage in an instant, and the excursions run past 150 microvolts, beyond anything an anaesthetised adult cortex produces - both giveaways point at the contact."
    }
   ],
   "src": [
@@ -5106,7 +5706,7 @@ export function App() {
   }, [mi, pi, view]); // eslint-disable-line
   useEffect(() => {
     if (view === "module" || inSession) {
-      setCfg((c) => ({ ...c, bsr: 0, age: 40, ch: 0, art: {}, casePos: null, combo: null, transient: null, band: null, polarity: 'neg-up', window: 5, scale: 200, ...pt.cfg }));
+      setCfg((c) => ({ ...c, bsr: 0, age: 40, ch: 0, art: {}, casePos: null, combo: null, transient: null, epi: null, band: null, rec: null, real: null, polarity: 'neg-up', window: 5, scale: 200, ...pt.cfg }));
     }
   }, [mi, pi, view, inSession]); // eslint-disable-line
   // Every change of screen opens the new screen at its top: landing to primer,
@@ -5192,7 +5792,7 @@ export function App() {
       }}>
         <div style={{ maxWidth: shell.max, margin: "0 auto", display: "flex", padding: band === "phone" ? undefined : `0 ${shell.padX}px` }}>
           {TABS.map(([k, l]) => (
-            <button key={k} onClick={() => { setTab(k); if (k === "learn") setView("home"); }}
+            <button key={k} onClick={() => { setTab(k); if (k === "learn") setView("home"); setCfg((c) => (c.rec || c.epi ? { ...c, rec: null, real: null, epi: null } : c)); }}
               aria-label={l} style={{
                 flex: 1, minHeight: 58, background: "transparent", border: "none", cursor: "pointer",
                 display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 4,

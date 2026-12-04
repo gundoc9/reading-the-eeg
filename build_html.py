@@ -4,8 +4,11 @@
 import os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = "/mnt/user-data/outputs/reading-the-eeg-v23.html"
-SRC = sys.argv[1] if len(sys.argv) > 1 else "app2_v23.jsx"
+SRC = sys.argv[1] if len(sys.argv) > 1 else "app2.jsx"
+# the output name follows the VERSION constant in the source, so a version bump
+# in one place names the page and nobody edits this file to ship a build
+_m = re.search(r'const VERSION = "(v\d+)"', open(os.path.join(HERE, SRC)).read())
+OUT = "/mnt/user-data/outputs/reading-the-eeg-%s.html" % (_m.group(1) if _m else "build")
 
 build = os.path.join(HERE, "_bundle")
 shutil.rmtree(build, ignore_errors=True)
@@ -77,6 +80,7 @@ MOUNT = """
 })();
 """
 
+SITE = "https://gundoc9.github.io/reading-the-eeg/"   # the published address, used only in link-preview metadata
 BOOT = {"bg": "#0E1116", "ink": "#F2EEE6", "dim": "#99A2AE", "warn": "#E0796E", "accent": "#F0A63C"}
 ICON = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E"
         "%3Crect width='100' height='100' fill='%23" + BOOT["bg"][1:] + "'/%3E%3Cpath d='M8 50 L22 50 L28 26 L36 74 "
@@ -93,8 +97,26 @@ html = f"""<!doctype html>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Reading the EEG</title>
 <meta name="author" content="Dr Ganesh Sivasankara">
-<meta name="description" content="A teaching instrument on the raw EEG and the density spectral array for anaesthetists. A basics primer and fourteen modules. Waveforms are synthesised.">
+<meta name="description" content="A teaching instrument on the raw EEG and the density spectral array for anaesthetists. A basics primer and fifteen modules. Waveforms are synthesised, with a few short real recordings.">
 <link rel="apple-touch-icon" href="{ICON}">
+<!-- Home-screen shell and link-preview card. These were pasted into index.html
+     by hand on 8 August 2026 and a rebuild wiped them; they live here now.
+     The two PNGs sit in the repository root beside index.html. -->
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Reading EEG">
+<link rel="apple-touch-icon" sizes="180x180" href="eeg-icon-180.png">
+<link rel="icon" type="image/png" href="eeg-icon-180.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Reading the EEG">
+<meta property="og:title" content="Reading the EEG">
+<meta property="og:description" content="A teaching instrument on the raw EEG and the density spectral array for anaesthetists. A basics primer and fifteen modules. Waveforms are synthesised, with a few short real recordings.">
+<meta property="og:url" content="{SITE}">
+<meta property="og:image" content="{SITE}reading-the-eeg-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Reading the EEG">
+<meta name="twitter:image" content="{SITE}reading-the-eeg-card.png">
 <style>
   html,body{{margin:0;padding:0;background:{BOOT["bg"]};-webkit-text-size-adjust:100%;}}
   #root{{min-height:100vh;box-sizing:border-box;
@@ -141,6 +163,11 @@ ALLOWED_PREFIXES = (
     "https://doi.org/",               # every reference and further-reading item
     "https://pedseeg.com",            # PALNET, named in Where to see real records
     "https://youtube.com/",           # the EEG for Anesthesia channel
+    SITE,                             # link-preview metadata: read by LinkedIn's scraper, never fetched by the page
+    "https://gundoc9.github.io/reading-the-clot/",       # More from the same author, on the About page
+    "https://gundoc9.github.io/cannulation-geometry/",   # (tappable only, like every other outbound link)
+    "https://gundoc9.github.io/how-the-ai-works/",
+    "https://ganeshsivasankara.com/work.html",           # the full list of apps, on the About page
 )
 found = sorted(u for u in set(re.findall(r"https?://[^\"')> ]+", html))
               if not u.startswith(ALLOWED_PREFIXES))

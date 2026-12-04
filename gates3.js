@@ -13,7 +13,8 @@ g('the isolated background is quiet enough to examine an element on',
 
 let worst=0;
 for (const k of Object.keys(TRANSIENTS)) {
-  const spec=TRANSIENTS[k], m=measureTransient(one(k));
+  // v31: the figure an element declares is its whole span, or one excursion where its caption says so
+  const spec=TRANSIENTS[k], m=measureTransient(one(k), FS, !!spec.measures);
   const err=Math.abs(m.dur-spec.dur)/spec.dur;
   worst=Math.max(worst,err);
   g(`${spec.label}: declared ${(spec.dur*1000).toFixed(0)} ms measures back`,
@@ -49,8 +50,10 @@ g('the slow wave down-state is sharper (shorter) than the up-state',
 console.log('\n== gate: elements in context ==');
 const n2f=rec({state:'nrem2',age:40},40,0), n2o=rec({state:'nrem2',age:40},40,1);
 const pk=(x)=>Math.max(...x.map(Math.abs));
+// v31: over 75 uV. The K-complex in context is 71 uV by itself, as it was; v30 reached 101 because every
+// slow wave under it was the same 31 uV. The slow waves now differ, so the sum depends on which one it meets.
 g('K-complexes now appear inside NREM stage 2 (the flag was dead until now)',
-  pk(Array.from(n2f)) > 90, `${pk(Array.from(n2f)).toFixed(0)} uV peak`);
+  pk(Array.from(n2f)) > 75, `${pk(Array.from(n2f)).toFixed(0)} uV peak`);
 g('and they are frontally maximal in context',
   pk(Array.from(n2f)) > 1.8*pk(Array.from(n2o)), `F ${pk(Array.from(n2f)).toFixed(0)} vs O ${pk(Array.from(n2o)).toFixed(0)} uV`);
 g('no element leaks into a state that should not carry it',
