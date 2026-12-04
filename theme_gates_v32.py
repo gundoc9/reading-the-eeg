@@ -403,8 +403,8 @@ _f = _FETCH.search(src)
 gate(not _f, "app source fetches nothing over the network", _f.group(0) if _f else "")
 TAPPABLE = {"https://doi.org/", "https://pedseeg.com",
             "https://youtube.com/@eegforanesthesia3954",
-            "https://gundoc9.github.io/reading-the-clot/", "https://gundoc9.github.io/cannulation-geometry/",
-            "https://gundoc9.github.io/how-the-ai-works/", "https://ganeshsivasankara.com/work.html"}
+            "https://ganeshsivasankara.com/reading-the-clot/", "https://ganeshsivasankara.com/cannulation-geometry/",
+            "https://ganeshsivasankara.com/how-the-ai-works/", "https://ganeshsivasankara.com/work.html"}
 urls = sorted(set(re.findall(r'https?://[^"\')> ]+', src))
               - {"http://www.w3.org/2000/svg"} - TAPPABLE)
 gate(not urls, "every outbound destination is a declared tappable link", str(urls))

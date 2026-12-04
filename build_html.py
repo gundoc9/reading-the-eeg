@@ -201,21 +201,21 @@ ALLOWED_PREFIXES = (
     "https://pedseeg.com",            # PALNET, named in Where to see real records
     "https://youtube.com/",           # the EEG for Anesthesia channel
     SITE,                             # link-preview metadata: read by LinkedIn's scraper, never fetched by the page
-    "https://gundoc9.github.io/reading-the-clot/",       # More from the same author, on the About page
-    "https://gundoc9.github.io/cannulation-geometry/",   # (tappable only, like every other outbound link)
-    "https://gundoc9.github.io/how-the-ai-works/",
+    "https://ganeshsivasankara.com/reading-the-clot/",       # More from the same author, on the About page
+    "https://ganeshsivasankara.com/cannulation-geometry/",   # (tappable only, like every other outbound link);
+    "https://ganeshsivasankara.com/how-the-ai-works/",       # at the site's address since 4 Dec 2026, as the app itself is
     "https://ganeshsivasankara.com/work.html",           # the full list of apps, on the About page
 )
 found = sorted(u for u in set(re.findall(r"https?://[^\"')> ]+", html))
               if not u.startswith(ALLOWED_PREFIXES))
 if found:
     sys.exit("build failed: unexpected outbound destination:\n  " + "\n  ".join(found))
-# The link preview names the app at the address people are sent to: one address in its three tags, and never the
-# github.io one for this app (the links to the author's other apps, on the About page, are a different matter).
+# The link preview names the app at the address people are sent to: one address in its three tags. The page names
+# no github.io address at all: the app and the author's other apps are all given at his own site.
 _card = re.findall(r'<meta (?:property|name)="(og:url|og:image|twitter:image)" content="([^"]*)">', html)
 if (sorted(k for k, _ in _card) != ["og:image", "og:url", "twitter:image"] or len({re.sub(r"reading-the-eeg-card\.png$", "", v) for _, v in _card}) != 1
-        or not _card[0][1].startswith("https://") or "gundoc9.github.io/reading-the-eeg" in html):
-    sys.exit("build failed: the link preview must name the app at one address, and not the github.io one")
+        or not _card[0][1].startswith("https://") or "github.io" in html):
+    sys.exit("build failed: the link preview must name the app at one address, and the page must name no github.io address")
 
 # v32, the worker. The page registers one worker and only that one; the worker holds no address of its own, answers
 # only GET requests for the page and its icon in its own folder, and keeps its copy under the name the page looks for.

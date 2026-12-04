@@ -229,5 +229,20 @@ const alpha = (x) => { let s = 0, m = 0; for (let i = 0; i + 384 <= x.length; i 
   { const s = card(true); c2.pAdvance(s, 0); g('and a frame of no length draws nothing', s.drawn === 0 && s.made === 0 && s.t === 0); }
 }
 
+// ---------------------------------------------------------------- v32: About gives the author's other apps at his own site
+// The address shown is also the key of its link, and an address with no link behind it is drawn as plain text and
+// cannot be tapped. So the two lists are lifted out and held to each other.
+{
+  const ms = /\nconst SAME_AUTHOR = \{[\s\S]*?\n\};\n/.exec(src), mo = /\nconst OUTBOUND = \{[\s\S]*?\n\};\n/.exec(src);
+  const c3 = {}; vm.createContext(c3);
+  if (ms && mo) vm.runInContext(ms[0] + mo[0] + ';this.X = { SAME_AUTHOR, OUTBOUND };', c3);
+  const A = c3.X ? c3.X.SAME_AUTHOR.items : [], O = c3.X ? c3.X.OUTBOUND : {};
+  g('About lists four things by the same author', A.length === 4 && A.every((l) => l.length === 3 && l.every((x) => typeof x === 'string' && x)), A.map((l) => l[0]).join(' | '));
+  g('each address shown has a link behind it, so it can be tapped', A.length > 0 && A.every((l) => typeof O[l[2]] === 'string'), A.filter((l) => !O[l[2]]).map((l) => l[2]).join());
+  g('each link goes to the address shown', A.length > 0 && A.every((l) => O[l[2]] === 'https://' + l[2] + (/\.html$/.test(l[2]) ? '' : '/')), A.map((l) => O[l[2]]).join(' '));
+  g('all four are at ganeshsivasankara.com, and the source names no github.io address', A.length > 0 && A.every((l) => l[2].startsWith('ganeshsivasankara.com/')) && !/github\.io/.test(src));
+  g('the three apps are the three they were', ['reading-the-clot', 'cannulation-geometry', 'how-the-ai-works'].every((n, i) => A[i] && A[i][2] === 'ganeshsivasankara.com/' + n) && A[3] && A[3][2] === 'ganeshsivasankara.com/work.html');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

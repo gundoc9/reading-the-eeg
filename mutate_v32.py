@@ -116,6 +116,10 @@ STATIC = [
  ("v31: the status point speaks in settled-fact language", one('and it takes an EEG to find it.', 'and it always takes an EEG to find it.'), 'settled-fact'),
  ("v31: the status row on the card gives an order", one('or seizures for a fifth of any hour"],', 'or seizures for a fifth of any hour. Give a benzodiazepine"],'), 'management instruction'),
  ("v31: the pop drill's explanation loses its 'adult' without declaration", one('no anaesthetised adult cortex produces that amplitude', 'no anaesthetised cortex produces that amplitude'), 'drill'),
+ # v32, 4 Dec 2026: the author's other apps on the About page
+ ("an app on the About page is shown at an address with no link behind it", one('  "ganeshsivasankara.com/reading-the-clot": "https://ganeshsivasankara.com/reading-the-clot/",', '  "ganeshsivasankara.com/reading-the-clot/": "https://ganeshsivasankara.com/reading-the-clot/",'), 'has a link behind it'),
+ ("an app's link goes to another address than the one shown", one('  "ganeshsivasankara.com/how-the-ai-works": "https://ganeshsivasankara.com/how-the-ai-works/",', '  "ganeshsivasankara.com/how-the-ai-works": "https://ganeshsivasankara.com/reading-the-clot/",'), 'goes to the address shown'),
+ ("an app on the About page is given at its github.io address again", one('"ganeshsivasankara.com/cannulation-geometry"],', '"gundoc9.github.io/cannulation-geometry"],'), 'no github.io address'),
 ]
 SMOKE = [
  ("a stretch that starts again never says so", one('SCOPE.seamCols = 0; SCOPE.seamAgain = true; }', 'SCOPE.seamCols = 0; SCOPE.seamAgain = false; }'), 'starts again'),
@@ -135,6 +139,7 @@ BUILD = [
  ("the worker keeps every file it is asked for", dict(sw=one('if (!key) return;', 'if (!key) return fetch(req);', SW).replace('if (!key) return fetch(req);', 'const key2 = key || url.href;')), 'the page and its icon'),
  ("the page registers a second worker", dict(bld=one('navigator.serviceWorker.register("sw.js").catch(function () {});', 'navigator.serviceWorker.register("sw.js").catch(function () {}); navigator.serviceWorker.register("other.js");', BLD)), 'register sw.js, once'),
  ("the link preview names the github.io address again", dict(bld=one('SITE = "https://ganeshsivasankara.com/reading-the-eeg/"', 'SITE = "https://gundoc9.github.io/reading-the-eeg/"', BLD)), 'link preview must name the app'),
+ ("a link on the About page goes to a github.io address again", dict(src=one('  "ganeshsivasankara.com/cannulation-geometry": "https://ganeshsivasankara.com/cannulation-geometry/",', '  "ganeshsivasankara.com/cannulation-geometry": "https://gundoc9.github.io/cannulation-geometry/",')), 'https://gundoc9.github.io/cannulation-geometry/'),   # the builder names the destination it refuses
  ("a module's list of points is left open, as happened while v32 was being built", dict(src=one('    ],\n    prompt: "Ask the group: at which of the eight moments', '    prompt: "Ask the group: at which of the eight moments', BASE)), 'does not parse'),
 ]
 OFFLINE = [
