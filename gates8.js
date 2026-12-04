@@ -244,5 +244,25 @@ const alpha = (x) => { let s = 0, m = 0; for (let i = 0; i + 384 <= x.length; i 
   g('the three apps are the three they were', ['reading-the-clot', 'cannulation-geometry', 'how-the-ai-works'].every((n, i) => A[i] && A[i][2] === 'ganeshsivasankara.com/' + n) && A[3] && A[3][2] === 'ganeshsivasankara.com/work.html');
 }
 
+// ---------------------------------------------------------------- v32: what the app says about where its real recordings are
+// v32 put real recordings into two more modules, and two sentences went on speaking as v31 did until he asked where
+// VitalDB had been used (4 Dec 2026). The modules that play a recording are counted here from the points themselves,
+// and each sentence that speaks of them is held to that count.
+{
+  const heads = [...src.matchAll(/\n    n: "(\d\d)", id: "(\w+)", title: "([^"]+)"/g)].map((m) => ({ n: m[1], title: m[3], at: m.index }));
+  const end = src.indexOf('\nconst DRILLS');
+  const real = heads.filter((h, i) => /real: true/.test(src.slice(h.at, i + 1 < heads.length ? heads[i + 1].at : end)));
+  g('three modules play real recordings: What is not the brain, Real records, A real case', real.map((h) => h.n).join() === '05,15,17', real.map((h) => h.n + ' ' + h.title).join(' | '));
+  const m15 = heads.find((h) => h.n === '15'), first15 = /\{ t: "([^"]*)"/.exec(src.slice(m15.at))[1];
+  const before = real.filter((h) => h.n < '15');
+  g('Real records opens by naming the real recordings a learner has already met', before.length === 1 && first15.startsWith('Apart from the three real artefacts in ' + before[0].title + ', everything before this module was drawn.') && !/"Everything before this module was drawn\./.test(src), first15.slice(0, 110));
+  const pts05 = [...src.slice(heads.find((h) => h.n === '05').at, heads.find((h) => h.n === '06').at).matchAll(/\n      \{ t: "[^\n]*/g)].map((m) => m[0]);
+  g('and they are three: the last three points of What is not the brain', pts05.filter((l) => /real: true/.test(l)).length === 3 && pts05.slice(-3).every((l) => /real: true/.test(l)) && pts05.slice(0, -3).every((l) => !/real: true/.test(l)), `${pts05.length} points`);
+  const said = [...src.matchAll(/[^\n]*every waveform[^\n]*/gi)].map((m) => m[0].trim()).filter((l) => !l.startsWith('//'));
+  g('each place that says every waveform is synthesised excepts the recordings from real patients, not one module', said.length === 4 && said.every((l) => /(apart from|Apart from) the recordings from real patients/.test(l)) && !/recordings in Real records, every waveform/.test(src), `${said.length} places`);
+  g('the coverage map names the same three modules', src.includes('"05, 15, 17: real recordings with the monitor\'s own figures"'));
+  g('the note at the top of the source no longer says that no patient data is used', !/not patient data/.test(src) && /apart from the recordings\n   from real patients \(the REAL table below\)/.test(src));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
