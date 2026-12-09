@@ -3291,6 +3291,21 @@ const OUTBOUND = {
     "ganeshsivasankara.com/how-the-ai-works": "https://ganeshsivasankara.com/how-the-ai-works/",
     "ganeshsivasankara.com/work.html": "https://ganeshsivasankara.com/work.html",
 };
+/* The way back to the author's site, at the top of the two opening screens: the
+   platform's own back idiom, a chevron and the place it returns to, in the accent.
+   It is the one link that opens in the same tab, because it goes back to the site
+   a visitor came from rather than out to another one. Its address is taken from
+   OUTBOUND, so the list of destinations stays the single place to audit. It rises into the
+   page's top margin, and clears the status bar when the page runs from the home screen. */
+function SiteBack() {
+    return (React.createElement("div", { style: { marginTop: "max(-10px, calc(env(safe-area-inset-top, 0px) - 20px))", marginBottom: 6 } },
+        React.createElement("a", { href: OUTBOUND["ganeshsivasankara.com/work.html"], "aria-label": "Back to ganeshsivasankara.com", style: {
+                display: "inline-flex", alignItems: "center", gap: 5, minHeight: 44, marginLeft: -1,
+                fontFamily: UI, fontSize: 15, fontWeight: 600, color: P.accent, textDecoration: "none",
+            } },
+            React.createElement("span", { "aria-hidden": "true", style: { fontSize: 24, lineHeight: 1, fontWeight: 400, position: "relative", top: -1 } }, "\u2039"),
+            "ganeshsivasankara.com")));
+}
 const DOI_RE = /\b(10\.\d{4,9}\/[^\s,;)\]]+)/;
 // render a line of prose with any doi inside it turned into a link
 function withDoi(text, key) {
@@ -3763,7 +3778,7 @@ function Landing({ onStart, onSkip, onPrimer, band = "phone", tall }) {
         React.createElement("p", { style: fact },
             React.createElement("span", { style: dot }),
             kept === "no" ? "Nothing is downloaded and nothing is sent anywhere. Your progress stays on this device." : "It keeps a copy of itself on this device, so it opens without a signal. Nothing is sent anywhere, and your progress stays on this device.",
-            " Links open in a new tab, and only if you tap one."),
+            " Links to other sites open in a new tab, and only if you tap one."),
         React.createElement("p", { style: { ...fact, margin: 0 } },
             React.createElement("span", { style: dot }),
             "Mapped to the ESAIC 2026 learning outcomes, but it cannot certify you against them.")));
@@ -3775,21 +3790,24 @@ function Landing({ onStart, onSkip, onPrimer, band = "phone", tall }) {
     const reopen = (React.createElement("p", { style: { fontFamily: UI, fontSize: 13, lineHeight: 1.5, color: P.dim, margin: "16px 0 0", textAlign: "center" } }, "You can reopen this from More."));
     if (wide) {
         // the live instrument and the title on one side, the way in on the other
-        return (React.createElement("div", { style: { ...paneGrid, gap: 56, minHeight: "calc(100vh - 128px)", alignContent: "center" } },
-            React.createElement("div", null,
-                scope,
-                eyebrow,
-                title,
-                lede,
-                byline),
-            React.createElement("div", null,
-                before,
-                start,
-                know,
-                skip,
-                reopen)));
+        return (React.createElement("div", null,
+            React.createElement(SiteBack, null),
+            React.createElement("div", { style: { ...paneGrid, gap: 56, minHeight: "calc(100vh - 168px)", alignContent: "center" } },
+                React.createElement("div", null,
+                    scope,
+                    eyebrow,
+                    title,
+                    lede,
+                    byline),
+                React.createElement("div", null,
+                    before,
+                    start,
+                    know,
+                    skip,
+                    reopen))));
     }
     return (React.createElement("div", null,
+        React.createElement(SiteBack, null),
         scope,
         eyebrow,
         title,
@@ -3809,6 +3827,7 @@ function Home({ prog, onOpen, onSession, band = "phone" }) {
     const next = MODULES[nextIdx === -1 ? MODULES.length - 1 : nextIdx];
     const mins = MODULES.filter((m) => !prog.done[m.id]).reduce((a, m) => a + m.mins, 0);
     return (React.createElement("div", null,
+        React.createElement(SiteBack, null),
         React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 14, marginBottom: 20 } },
             React.createElement(Ring, { done: done, total: MODULES.length }),
             React.createElement("div", { style: { minWidth: 0, flex: 1 } },

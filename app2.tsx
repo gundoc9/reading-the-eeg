@@ -2700,6 +2700,26 @@ const OUTBOUND = {
   "ganeshsivasankara.com/how-the-ai-works": "https://ganeshsivasankara.com/how-the-ai-works/",
   "ganeshsivasankara.com/work.html": "https://ganeshsivasankara.com/work.html",
 };
+
+/* The way back to the author's site, at the top of the two opening screens: the
+   platform's own back idiom, a chevron and the place it returns to, in the accent.
+   It is the one link that opens in the same tab, because it goes back to the site
+   a visitor came from rather than out to another one. Its address is taken from
+   OUTBOUND, so the list of destinations stays the single place to audit. It rises into the
+   page's top margin, and clears the status bar when the page runs from the home screen. */
+function SiteBack() {
+  return (
+    <div style={{ marginTop: "max(-10px, calc(env(safe-area-inset-top, 0px) - 20px))", marginBottom: 6 }}>
+      <a href={OUTBOUND["ganeshsivasankara.com/work.html"]} aria-label="Back to ganeshsivasankara.com" style={{
+        display: "inline-flex", alignItems: "center", gap: 5, minHeight: 44, marginLeft: -1,
+        fontFamily: UI, fontSize: 15, fontWeight: 600, color: P.accent, textDecoration: "none",
+      }}>
+        <span aria-hidden="true" style={{ fontSize: 24, lineHeight: 1, fontWeight: 400, position: "relative", top: -1 }}>‹</span>
+        ganeshsivasankara.com
+      </a>
+    </div>
+  );
+}
 const DOI_RE = /\b(10\.\d{4,9}\/[^\s,;)\]]+)/;
 // render a line of prose with any doi inside it turned into a link
 function withDoi(text, key) {
@@ -3176,7 +3196,7 @@ function Landing({ onStart, onSkip, onPrimer, band = "phone", tall }) {
       <p style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: P.dim, margin: "0 0 11px" }}>Before you start</p>
       <p style={fact}><span style={dot} />{MODULES.length} modules, {mins} minutes, designed for separate sittings. It remembers where you stopped.</p>
       <p style={fact}><span style={dot} />Every waveform is synthesised from published parameters, apart from the recordings from real patients, each of which is labelled as real. It teaches recognition, not acquisition, and it is not a patient.</p>
-      <p style={fact}><span style={dot} />{kept === "no" ? "Nothing is downloaded and nothing is sent anywhere. Your progress stays on this device." : "It keeps a copy of itself on this device, so it opens without a signal. Nothing is sent anywhere, and your progress stays on this device."} Links open in a new tab, and only if you tap one.</p>
+      <p style={fact}><span style={dot} />{kept === "no" ? "Nothing is downloaded and nothing is sent anywhere. Your progress stays on this device." : "It keeps a copy of itself on this device, so it opens without a signal. Nothing is sent anywhere, and your progress stays on this device."} Links to other sites open in a new tab, and only if you tap one.</p>
       <p style={{ ...fact, margin: 0 }}><span style={dot} />Mapped to the ESAIC 2026 learning outcomes, but it cannot certify you against them.</p>
     </div>
   );
@@ -3199,14 +3219,18 @@ function Landing({ onStart, onSkip, onPrimer, band = "phone", tall }) {
   if (wide) {
     // the live instrument and the title on one side, the way in on the other
     return (
-      <div style={{ ...paneGrid, gap: 56, minHeight: "calc(100vh - 128px)", alignContent: "center" }}>
-        <div>{scope}{eyebrow}{title}{lede}{byline}</div>
-        <div>{before}{start}{know}{skip}{reopen}</div>
+      <div>
+        <SiteBack />
+        <div style={{ ...paneGrid, gap: 56, minHeight: "calc(100vh - 168px)", alignContent: "center" }}>
+          <div>{scope}{eyebrow}{title}{lede}{byline}</div>
+          <div>{before}{start}{know}{skip}{reopen}</div>
+        </div>
       </div>
     );
   }
   return (
     <div>
+      <SiteBack />
       {scope}
       {eyebrow}
       {title}
@@ -3230,6 +3254,7 @@ function Home({ prog, onOpen, onSession, band = "phone" }) {
   const mins = MODULES.filter((m) => !prog.done[m.id]).reduce((a, m) => a + m.mins, 0);
   return (
     <div>
+      <SiteBack />
       <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 20 }}>
         <Ring done={done} total={MODULES.length} />
         <div style={{ minWidth: 0, flex: 1 }}>

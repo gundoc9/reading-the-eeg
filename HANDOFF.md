@@ -3,6 +3,8 @@
 **Current build: v32, 4 December 2026.** 17 modules, 141 teaching points, 71 drills, 159 minutes, and a 31-card basics primer.
 The source is `app2.tsx`. `app2.jsx` is the old v29 source, kept for reference only: do not rebuild from it.
 
+**9 December 2026, still v32:** a “‹ ganeshsivasankara.com” link (`SiteBack`, defined after `OUTBOUND`) heads the two opening screens, Landing and Home, and opens My work in the same tab. It is the one link that does not open a new tab, so the Before you start line now reads “Links to other sites open in a new tab”, and `theme_gates_v32.py` checks for “open in a new tab”.
+
 ## What v32 added to v31
 
 1. **A real case, start to finish** (module 17). VitalDB case 4165, a man of 38 on propofol and remifentanil (no volatile, no nitrous oxide), followed in eight stretches of 62 or 74 seconds: awake, induction, after induction, maintenance, an interruption, lightening, emergence, awake again. Carried inside `app2.tsx` with the monitor's BIS, EMG and SR and the pump's propofol estimate for every second, and the spectrogram of his whole recording in columns of ten seconds.
