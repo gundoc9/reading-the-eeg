@@ -1987,6 +1987,36 @@ function casePartAt(sec) {
 // 581 s reads "9 min 41 s"
 function caseClock(sec) { const m = Math.floor(sec / 60), r = Math.floor(sec % 60); return m + " min " + (r < 10 ? "0" : "") + r + " s"; }
 
+/* v33, Your turn on the real case. Four of the eight stretches of A real case are played again without their names,
+   the monitor's BIS or the pump's estimate, and each asks what you would do with the propofol. A choice is not marked
+   right or wrong: it is set beside what was done, and the strip then shows what the EEG, the BIS and the propofol did
+   next, as far as `to`, in seconds of the recording. Every figure in these sentences is the case's own, and gates9.js
+   holds each one to the tables above and to the database. Nothing is kept: the calls last as long as the screen. */
+const REPLAY_Q = "What would you do with the propofol now?";
+const REPLAY_CHOICES = [["lower", "Lower it"], ["leave", "Leave it"], ["raise", "Raise it"]];
+const REPLAY = [
+  { rec: "k3", min: 13, to: 1950, done: "lower", tag: "Done as the minute ended", short: "Lowered as the minute ended",
+    say: "A minute of his record at 13 minutes, about four minutes after the propofol was started. Surgery has not begun.",
+    did: "Both drugs were turned down as this minute ended. Within four minutes the pump's propofol estimate had come down from 4.0 to 3.0 µg/ml, and the remifentanil came down with it.",
+    mon: "BIS 61 to 80, with the propofol estimate at 4.0 µg/ml.",
+    after: "Neither drug was changed again until 33 minutes, yet the record went on deepening: the fast activity faded, and his BIS, mostly in the 60s for the first ten minutes, reached the 30s at 30 minutes." },
+  { rec: "k4", min: 45, to: 3615, done: "lower", tag: "Done four minutes later", short: "Lowered four minutes later",
+    say: "A minute at 45 minutes. Surgery started at 31 minutes.",
+    did: "Nothing for four more minutes. Then the propofol was lowered, its estimate coming down from 3.5 to 3.0 µg/ml within two minutes, and the remifentanil was left as it was.",
+    mon: "BIS 33 to 39, with the propofol estimate at 3.5 µg/ml.",
+    after: "The slow waves and the alpha band stayed, and the BIS rose slowly: mostly in the 30s before the change, mostly in the 40s by ten minutes after it." },
+  { rec: "k5", min: 62, to: 4380, done: "leave", tag: "What was done", short: "Left as it was",
+    say: "A minute at 62 minutes, half an hour into surgery.",
+    did: "Nothing. Neither drug was changed for the next nine minutes.",
+    mon: "BIS 41 to 50, with the propofol estimate at 3.0 µg/ml and the monitor's SR at 0 throughout.",
+    after: "The jump and the flat stretch are the event that returns every ten minutes, most likely the monitor checking its sensor, and the record before it and after it is much the same. The event came back at 72 minutes." },
+  { rec: "k6", min: 85, to: 5600, done: "lower", tag: "Already under way", short: "Already coming down",
+    say: "A minute at 85 minutes, the last of the four.",
+    did: "The propofol was already coming down: its estimate fell from 1.8 to 1.7 µg/ml during this minute and went on falling. The remifentanil followed at 87 minutes.",
+    mon: "BIS 48 to 62, as the propofol estimate fell from 1.8 to 1.7 µg/ml.",
+    after: "Two minutes later he was waking: the alpha band faded, the trace became small and fast, and the BIS rose to the mid 80s." },
+];
+
 /* ===================== storage ============================================ */
 
 const KEY_STORE = "eeg-programme:v9";
@@ -2126,13 +2156,13 @@ bootTheme();
 
 // Bump both by hand when the content changes. Without them a colleague who hits
 // a problem cannot say which build, and there is no way to issue a correction.
-const VERSION = "v32";
+const VERSION = "v33";
 // the number of modules in words, for the sentence that opens the landing screen
 const COUNT_WORD = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen", "Twenty", "Twenty-one", "Twenty-two", "Twenty-three", "Twenty-four"];
-const BUILT = "4 December 2026";
+const BUILT = "9 December 2026";
 
 /* One line on the home screen saying what this version added, and the module it opens. */
-const WHATS_NEW = { text: "A real anaesthetic from start to finish, real artefacts, more drills, and it now opens without a signal.", open: "realcase" };
+const WHATS_NEW = { text: "Your turn on the real case: the record stops at four moments, and you decide on the propofol before you see the BIS.", open: "replay" };
 
 const AUTHOR = "Dr Ganesh Sivasankara";
 const CREDENTIALS = "MD · FRCA · FCARCSI · Consultant Anaesthetist";
@@ -3097,6 +3127,119 @@ function CaseStrip({ cfg, setCfg }) {
   );
 }
 
+/* v33, the strip of the case for Your turn. The spectrogram runs only as far as the minute on screen, and the
+   monitor's BIS and the pump's estimate are kept back. Once a choice is made, all three are drawn on to `to`, the end
+   of what followed, with a mark where the minute on screen ended. Rows, sizes and colours are the case strip's own. */
+function drawReplayStrip(cv, at, to, mapName, S) {
+  const r = cv.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = Math.max(1, Math.round(r.width * dpr)), H = Math.round(S.h * dpr);
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  const g = cv.getContext("2d");
+  if (!g) return;
+  const C = REAL_CASE, T = caseTracks();
+  const gx = S.gut * dpr, pw = W - gx, cw = pw / C.cols;
+  const X = (sec) => gx + caseX(sec, pw);
+  const y1 = S.tick * dpr, y2 = y1 + S.spec * dpr, y3 = y2 + S.gap * dpr, y4 = y3 + S.bis * dpr, y5 = y4 + S.gap * dpr, y6 = y5 + S.prop * dpr;
+  const small = Math.round(S.small * dpr) + "px " + MN, name = "600 " + Math.round(S.name * dpr) + "px " + UI;
+  // the last whole column of ten seconds that ends by `end`: nothing after the minute on screen is drawn before a choice
+  const end = to > at ? to : at, last = Math.min(C.cols - 1, Math.floor((end - C.t0) / C.colSecs) - 1), xe = gx + (last + 1) * cw;
+  g.fillStyle = P.surface; g.fillRect(0, 0, W, H);
+  g.fillStyle = tint(P.ink, 0.05); g.fillRect(gx, y1, pw, y2 - y1); g.fillRect(gx, y3, pw, y4 - y3); g.fillRect(gx, y5, pw, y6 - y5);
+  const pic = casePicture(mapName);
+  if (pic && last >= 0) {
+    g.save(); g.beginPath(); g.rect(gx, y1, xe - gx, y2 - y1); g.clip();
+    g.imageSmoothingEnabled = true; g.drawImage(pic, gx, y1, pw, y2 - y1);
+    g.restore();
+  }
+  // the gutter, as on the case strip
+  g.textAlign = "right"; g.textBaseline = "middle";
+  g.fillStyle = P.dim; g.font = small;
+  g.fillText("40 Hz", gx - 6 * dpr, y1 + 6 * dpr); g.fillText("0", gx - 6 * dpr, y2 - 5 * dpr);
+  g.fillText("µg/ml", gx - 6 * dpr, y6 - 6 * dpr); g.fillText("minutes", gx - 6 * dpr, y6 + (S.axis / 2 + 2) * dpr);
+  g.fillStyle = P.ink; g.font = name;
+  g.fillText("BIS", gx - 6 * dpr, (y3 + y4) / 2); g.fillText("Propofol", gx - 6 * dpr, y5 + 7 * dpr);
+  // where the minute on screen ended, along the top edge and down through the three rows; drawn before the levels,
+  // which are written on plates of their row's ground so that the mark passes behind them, as on the case strip
+  const xa = Math.round(X(at));
+  const markAt = () => { g.fillStyle = P.accent; g.fillRect(xa - 2 * dpr, 0, 4 * dpr, y1 - dpr); g.fillRect(xa - dpr, y1, 2 * dpr, y6 - y1); };
+  if (to > at) {
+    // the monitor's BIS, from 20 to 100, with 40 to 60 shaded, as far as `to`
+    const yB = (v) => y4 - ((Math.max(20, Math.min(100, v)) - 20) / 80) * (y4 - y3);
+    g.fillStyle = tint(P.ink, 0.11); g.fillRect(gx, yB(60), xe - gx, yB(40) - yB(60));
+    g.strokeStyle = P.ink; g.lineWidth = 1.5 * dpr; g.lineJoin = "round";
+    g.beginPath();
+    let pen = false;
+    for (let c = 0; c <= last; c++) {
+      if (T.bis[c] === 255) { pen = false; continue; }
+      const x = gx + (c + 0.5) * cw, y = yB(T.bis[c]);
+      if (pen) g.lineTo(x, y); else g.moveTo(x, y);
+      pen = true;
+    }
+    g.stroke();
+    // the pump's propofol estimate, from 0 to 6.5, with each level that held written over the part of it shown
+    const yP = (v) => y6 - (v / 6.5) * (y6 - y5);
+    g.fillStyle = tint(P.ink, 0.2);
+    for (let c = 0; c <= last; c++) if (T.ce[c] !== 255 && T.ce[c] > 0) { const y = yP(T.ce[c] / 40); g.fillRect(gx + c * cw, y, cw + 0.5, y6 - y); }
+    g.beginPath();
+    pen = false;
+    for (let c = 0; c <= last; c++) {
+      if (T.ce[c] === 255) { pen = false; continue; }
+      const x = gx + (c + 0.5) * cw, y = yP(T.ce[c] / 40);
+      if (pen) g.lineTo(x, y); else g.moveTo(x, y);
+      pen = true;
+    }
+    g.stroke();
+    markAt();
+    g.font = small; g.textAlign = "center";
+    for (const [a, b, v] of C.levels) {
+      if (a > last) continue;
+      const txt = v.toFixed(1), x = gx + ((a + Math.min(b, last) + 1) / 2) * cw, hh = (S.small / 2) * dpr, y = yP(v) - hh - dpr, tw = g.measureText(txt).width + 4 * dpr;
+      g.fillStyle = P.surface; g.fillRect(x - tw / 2, y - hh, tw, 2 * hh);
+      g.fillStyle = tint(P.ink, 0.05); g.fillRect(x - tw / 2, Math.max(y5, y - hh), tw, y + hh - Math.max(y5, y - hh));
+      g.fillStyle = P.ink; g.fillText(txt, x, y);
+    }
+  } else {
+    // kept back until a choice is made: the words go in the wider of the two spans either side of the mark
+    markAt();
+    g.font = small; g.textAlign = "center"; g.fillStyle = P.dim;
+    const room = 8 * dpr, l0 = gx + room, l1 = xa - room, r0 = xa + room, r1 = gx + pw - room;
+    const xt = r1 - r0 >= l1 - l0 ? (r0 + r1) / 2 : (l0 + l1) / 2;
+    g.fillText("shown once you choose", xt, (y3 + y4) / 2);
+    g.fillText("shown once you choose", xt, (y5 + y6) / 2);
+  }
+  // the minutes of the recording
+  g.font = small; g.textAlign = "center";
+  g.fillStyle = P.dim; g.strokeStyle = P.dim; g.lineWidth = dpr;
+  for (let m = 15; m * 60 < C.t0 + C.cols * C.colSecs; m += 15) {
+    const x = X(m * 60);
+    g.beginPath(); g.moveTo(x, y6); g.lineTo(x, y6 + 3 * dpr); g.stroke();
+    g.fillText(String(m), x, y6 + (S.axis / 2 + 2) * dpr);
+  }
+}
+
+function ReplayStrip({ at, to, mapName }) {
+  const ref = useRef(null);
+  const S = STRIPS[useViewport().band === "phone" ? "phone" : "wide"];
+  useEffect(() => {
+    const cv = ref.current;
+    if (!cv) return;
+    const draw = () => drawReplayStrip(cv, at, to, mapName, S);
+    draw();
+    window.addEventListener("resize", draw);
+    let obs = null, frame = 0;
+    if (typeof ResizeObserver !== "undefined") { obs = new ResizeObserver(() => { cancelAnimationFrame(frame); frame = requestAnimationFrame(draw); }); obs.observe(cv); }
+    return () => { cancelAnimationFrame(frame); window.removeEventListener("resize", draw); if (obs) obs.disconnect(); };
+  }, [at, to, mapName, P.name, S]);
+  const mins = (sec) => Math.round(sec / 60);
+  return (
+    <div style={{ background: P.surface, borderRadius: 12, padding: "11px 12px 10px" }}>
+      <canvas ref={ref} role="img"
+        aria-label={to > at ? `The case from minute 2 to minute ${mins(to)}: spectrogram, BIS and propofol level, with a mark at minute ${mins(at)}` : `The case from minute 2 to minute ${mins(at)}: the spectrogram only, with the BIS and the propofol level kept back until you choose`}
+        style={{ display: "block", width: "100%", height: S.h }} />
+    </div>
+  );
+}
+
 function Control({ which, cfg, setCfg }) {
   if (which === "band") return <BandControls cfg={cfg} setCfg={setCfg} />;
   if (which === "element") return <ElementControls cfg={cfg} setCfg={setCfg} />;
@@ -3245,7 +3388,7 @@ function Landing({ onStart, onSkip, onPrimer, band = "phone", tall }) {
   );
 }
 
-function Home({ prog, onOpen, onSession, band = "phone" }) {
+function Home({ prog, onOpen, onSession, onReplay, band = "phone" }) {
   const cols = band === "wide" ? 3 : band === "mid" ? 2 : 1;
   const done = Object.keys(prog.done).length;
   const resume = prog.last && MODULES[prog.last.mi] ? prog.last : null;
@@ -3266,7 +3409,7 @@ function Home({ prog, onOpen, onSession, band = "phone" }) {
         <ThemeButton />
       </div>
 
-      <button onClick={() => onOpen(MODULES.findIndex((m) => m.id === WHATS_NEW.open), 0)} style={{
+      <button onClick={() => (WHATS_NEW.open === "replay" && onReplay ? onReplay() : onOpen(MODULES.findIndex((m) => m.id === WHATS_NEW.open), 0))} style={{
         width: "100%", textAlign: "left", cursor: "pointer", background: "transparent", border: `1px solid ${P.line}`,
         borderRadius: 12, padding: "11px 14px", marginBottom: 14, minHeight: 44,
         fontFamily: UI, fontSize: 14.5, lineHeight: 1.4, color: P.ink,
@@ -3321,12 +3464,13 @@ function Home({ prog, onOpen, onSession, band = "phone" }) {
       </div>
       <div style={{ marginTop: 18, maxWidth: cols > 1 ? 420 : undefined }}>
         <Btn kind="ghost" full onClick={onSession}>Run as a teaching session</Btn>
+        {onReplay ? <div style={{ marginTop: 10 }}><Btn kind="ghost" full onClick={onReplay}>Your turn: the real case</Btn></div> : null}
       </div>
     </div>
   );
 }
 
-function ModuleScreen({ mi, pi, setPi, cfg, setCfg, onBack, onDone, narrow, band = "phone", tall }) {
+function ModuleScreen({ mi, pi, setPi, cfg, setCfg, onBack, onDone, onReplay, narrow, band = "phone", tall }) {
   const [notes, setNotes] = useState(false);
   const mod = MODULES[mi];
   const pt = mod.points[Math.min(pi, mod.points.length - 1)];
@@ -3390,6 +3534,11 @@ function ModuleScreen({ mi, pi, setPi, cfg, setCfg, onBack, onDone, narrow, band
       </p>
   );
 
+  // v33: the last point of A real case leads on to Your turn, where the same record is played without its figures
+  const replayBtn = mod.id === "realcase" && last && onReplay ? (
+      <div style={{ marginBottom: 14 }}><Btn kind="ghost" full onClick={onReplay}>Your turn: replay this case</Btn></div>
+  ) : null;
+
   const nav = (
       <div style={{ ...pinStyle(band, true, 0), display: "flex", gap: 10 }}>
         {pi > 0 ? <Btn kind="quiet" onClick={() => setPi(pi - 1)}>Back</Btn> : null}
@@ -3407,7 +3556,7 @@ function ModuleScreen({ mi, pi, setPi, cfg, setCfg, onBack, onDone, narrow, band
         {header}
         <div style={paneGrid}>
           <div style={paneStick}>{scope}{ctrlTop}</div>
-          <div>{notesEl}{dots}{text}{look}{ctrl}{chans}{refLine}{nav}</div>
+          <div>{notesEl}{dots}{text}{look}{ctrl}{chans}{refLine}{replayBtn}{nav}</div>
         </div>
       </div>
     );
@@ -3424,6 +3573,7 @@ function ModuleScreen({ mi, pi, setPi, cfg, setCfg, onBack, onDone, narrow, band
       {ctrl}
       {chans}
       {refLine}
+      {replayBtn}
       {nav}
     </div>
   );
@@ -3533,6 +3683,148 @@ function DrillScreen({ prog, persist, cfg, setCfg, narrow, only, onDone, band = 
       {header}
       {scope}
       {body}
+    </div>
+  );
+}
+
+/* v33, Your turn on the real case: a stretch at a time, its scope blind and its strip kept back, a choice, and then
+   what was done, what the monitor read and what followed. Opened from the home screen, from New in, and from the
+   last point of A real case. The calls are not stored and nothing is scored. */
+function Replay({ cfg, setCfg, narrow, band = "phone", tall, onExit }) {
+  const [idx, setIdx] = useState(0);
+  const [calls, setCalls] = useState([]);
+  const over = idx >= REPLAY.length;
+  const m = REPLAY[Math.min(idx, REPLAY.length - 1)], R = REAL[m.rec];
+  const at = R.t0 + R.n / FS;
+  const picked = over ? null : calls[idx] || null;
+  // each stretch plays from its own beginning, at the scale and with the settings it has in A real case
+  useEffect(() => {
+    if (over) return;
+    setCfg((c) => ({ ...c, bsr: 0, age: 38, ch: 0, art: {}, casePos: null, combo: null, transient: null, epi: null, band: null, polarity: "neg-up", window: 5, scale: 300, from: null, state: "propofol", rec: m.rec, real: true, paused: false }));
+  }, [idx]); // eslint-disable-line
+  useEffect(() => { toTop(); }, [idx]);
+  const choose = (k) => { if (picked || over) return; const n = calls.slice(); n[idx] = k; setCalls(n); };
+  const leave = () => { setCfg((c) => ({ ...c, paused: false })); onExit(); };
+  const wide = band === "wide";
+  const sh = scopeH(band, narrow, tall, 96, 132);
+  const label = (k) => (REPLAY_CHOICES.find((c) => c[0] === k) || ["", ""])[1];
+  const eyebrow = { fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: P.accent, margin: "0 0 5px" };
+  const body = { fontFamily: UI, fontSize: 15, lineHeight: 1.5, color: P.ink, margin: "0 0 12px" };
+  const header = (
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
+        <button onClick={leave} aria-label="Back to all modules" style={{
+          background: P.surface2, border: "none", borderRadius: 10, width: 44, height: 44,
+          color: P.ink, fontSize: 19, cursor: "pointer", flexShrink: 0,
+        }}>‹</button>
+        <span style={{ flex: 1, minWidth: 0 }}>
+          <span style={{ display: "block", fontFamily: UI, fontSize: 15.5, fontWeight: 600, lineHeight: 1.25,
+            overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Your turn: the real case</span>
+          <span style={{ display: "block", fontFamily: MN, fontSize: 11.5, color: P.dim, marginTop: 1 }}>{over ? "summary" : `${idx + 1} of ${REPLAY.length}`}</span>
+        </span>
+        <ThemeButton />
+      </div>
+  );
+
+  if (over) {
+    return (
+      <div>
+        {header}
+        <h1 style={{ fontFamily: UI, fontSize: 21, fontWeight: 700, margin: "4px 0 12px", letterSpacing: "-0.02em" }}>Your four calls</h1>
+        <div style={{ background: P.surface, borderRadius: 12, padding: "2px 15px", marginBottom: 16, maxWidth: wide ? 640 : undefined }}>
+          {REPLAY.map((q, i) => (
+            <div key={q.rec} style={{ display: "flex", gap: 14, alignItems: "baseline", padding: "11px 0", borderTop: i ? `1px solid ${P.line}` : "none" }}>
+              <span style={{ fontFamily: MN, fontSize: 12, color: P.dim, width: 52, flexShrink: 0 }}>{q.min} min</span>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "block", fontFamily: UI, fontSize: 15, lineHeight: 1.4, color: P.ink }}>You: {calls[i] ? label(calls[i]) : "no call"}</span>
+                <span style={{ display: "block", fontFamily: UI, fontSize: 15, lineHeight: 1.4, color: P.accent }}>Done: {q.short}</span>
+              </span>
+            </div>
+          ))}
+        </div>
+        <p style={{ ...body, lineHeight: 1.55, margin: "0 0 18px", maxWidth: wide ? 640 : undefined }}>
+          This is one anaesthetist's record of one patient. It shows what was done and what followed, not what should have been done, and it does not say why.
+        </p>
+        <div style={{ display: "flex", flexDirection: "column", gap: 10, maxWidth: wide ? 420 : undefined }}>
+          <Btn kind="primary" size="lg" full onClick={() => { setCalls([]); setIdx(0); }}>Go through it again</Btn>
+          <Btn kind="ghost" full onClick={leave}>Back to all modules</Btn>
+        </div>
+      </div>
+    );
+  }
+
+  const scope = <Scope cfg={cfg} trace={sh} spec={sh} blind onPause={() => setCfg({ ...cfg, paused: !cfg.paused })} />;
+  // on a wide screen the strip stands under the scope; on a phone it comes under the choice, where what followed is drawn
+  const strip = <div style={{ margin: wide ? "10px 0 0" : "0 0 16px" }}><ReplayStrip at={at} to={picked ? m.to : 0} mapName={cfg.map === "viridis" ? "viridis" : "jet"} /></div>;
+  // Always present, shown on the first moment only: this renderer places children by position.
+  const intro = (
+      <p style={{ ...body, margin: wide ? "2px 0 12px" : "14px 0 0", display: idx === 0 ? "block" : "none" }}>
+        The BIS and the pump's estimate stay hidden until you choose.
+      </p>
+  );
+  const dots = <div style={{ margin: wide ? "4px 0 14px" : "16px 0 14px" }}><Dots n={REPLAY.length} i={idx} /></div>;
+  const say = <p style={{ fontFamily: UI, fontSize: narrow ? 18.5 : 21, lineHeight: 1.42, fontWeight: 500, margin: "0 0 14px", letterSpacing: "-0.01em" }}>{m.say}</p>;
+  const ask = <p style={{ fontFamily: UI, fontSize: 15.5, fontWeight: 700, lineHeight: 1.35, color: P.ink, margin: "0 0 10px" }}>{REPLAY_Q}</p>;
+  const options = (
+      <div role="group" aria-label={REPLAY_Q} style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 16 }}>
+        {REPLAY_CHOICES.map(([k, l]) => {
+          const mine = picked === k, did = !!picked && m.done === k;
+          return (
+            <button key={k} onClick={() => choose(k)} aria-pressed={mine} style={{
+              width: "100%", textAlign: "left", cursor: picked ? "default" : "pointer",
+              minHeight: 52, padding: "12px 16px", borderRadius: 12, fontFamily: UI,
+              fontSize: 15.5, fontWeight: 500, lineHeight: 1.35, background: P.surface, color: P.ink,
+              border: `1px solid ${did ? P.accent : mine ? P.ink : "transparent"}`,
+              display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12,
+            }}>
+              <span>{l}</span>
+              <span style={{ fontFamily: MN, fontSize: 11.5, lineHeight: 1.3, textAlign: "right", color: did ? P.accent : P.dim }}>
+                {did && mine ? "Your call · " + m.tag : did ? m.tag : mine ? "Your call" : ""}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+  );
+  const reveal = picked ? (
+      <div style={{ background: P.surface, borderRadius: 12, padding: "13px 15px 1px", marginBottom: 16 }}>
+        <p style={eyebrow}>What was done</p>
+        <p style={body}>{m.did}</p>
+        <p style={eyebrow}>During this minute</p>
+        <p style={body}>{m.mon}</p>
+        <p style={eyebrow}>What followed</p>
+        <p style={body}>{m.after}</p>
+        <p style={{ fontFamily: MN, fontSize: 12, lineHeight: 1.45, color: P.dim, margin: "0 0 12px" }}>The strip now runs on to minute {Math.round(m.to / 60)}, with the BIS and the propofol.</p>
+      </div>
+  ) : null;
+  const nav = picked ? (
+      <div style={pinStyle(band, true, 0)}>
+        <Btn kind="primary" size="lg" full onClick={() => setIdx(idx + 1)}>{idx < REPLAY.length - 1 ? "Next moment" : "See your four calls"}</Btn>
+      </div>
+  ) : null;
+
+  if (wide) {
+    return (
+      <div>
+        {header}
+        <div style={paneGrid}>
+          <div style={paneStick}>{scope}{strip}</div>
+          <div>{intro}{dots}{say}{ask}{options}{reveal}{nav}</div>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div>
+      {header}
+      {scope}
+      {intro}
+      {dots}
+      {say}
+      {ask}
+      {options}
+      {strip}
+      {reveal}
+      {nav}
     </div>
   );
 }
@@ -6199,6 +6491,7 @@ export function App() {
     tab !== "learn" ? { drill: "Drill", bench: "Bench", ref: "Reference", more: "More" }[tab]
     : view === "module" ? `${MODULES[mi].n}, ${MODULES[mi].title}, point ${pi + 1} of ${MODULES[mi].points.length}`
     : view === "check" ? `Module check, ${MODULES[mi].title}`
+    : view === "replay" ? "Your turn, the real case"
     : showIntro ? "Reading the EEG, opening screen"
     : "All modules";
 
@@ -6218,7 +6511,7 @@ export function App() {
           />
         )}
         {tab === "learn" && view === "home" && !showIntro && (
-          <Home prog={prog} band={band} onOpen={openModule} onSession={() => { setMi(0); setPi(0); setInSession(true); }} />
+          <Home prog={prog} band={band} onOpen={openModule} onSession={() => { setMi(0); setPi(0); setInSession(true); }} onReplay={() => setView("replay")} />
         )}
         {tab === "learn" && view === "check" && (
           <DrillScreen prog={prog} persist={persist} cfg={cfg} setCfg={setCfg} narrow={narrow} band={band} tall={tall}
@@ -6226,7 +6519,10 @@ export function App() {
         )}
         {tab === "learn" && view === "module" && (
           <ModuleScreen mi={mi} pi={pi} setPi={setPi} cfg={cfg} setCfg={setCfg} narrow={narrow} band={band} tall={tall}
-            onBack={() => setView("home")} onDone={finishModule} />
+            onBack={() => setView("home")} onDone={finishModule} onReplay={() => setView("replay")} />
+        )}
+        {tab === "learn" && view === "replay" && (
+          <Replay cfg={cfg} setCfg={setCfg} narrow={narrow} band={band} tall={tall} onExit={() => setView("home")} />
         )}
         {tab === "drill" && <DrillScreen prog={prog} persist={persist} cfg={cfg} setCfg={setCfg} narrow={narrow} band={band} tall={tall} />}
         {tab === "bench" && <BenchScreen cfg={cfg} setCfg={setCfg} narrow={narrow} band={band} tall={tall} />}

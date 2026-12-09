@@ -1,7 +1,34 @@
 # Reading the EEG — handoff
 
-**Current build: v32, 4 December 2026.** 17 modules, 141 teaching points, 71 drills, 159 minutes, and a 31-card basics primer.
+**Current build: v33, 9 December 2026.** 17 modules, 141 teaching points, 71 drills, 159 minutes, a 31-card basics primer, and Your turn on the real case.
 The source is `app2.tsx`. `app2.jsx` is the old v29 source, kept for reference only: do not rebuild from it.
+
+## What v33 added to v32
+
+**Your turn on the real case.** Four of the eight stretches of A real case (k3, k4, k5 and k6: minutes 13, 45, 62 and 85) are played again with the scope blind (no name, no ribbon, no monitor figures) and under a strip of the case that runs only as far as the minute on screen, with the BIS and the pump's estimate kept back. Each asks "What would you do with the propofol now?" (Lower it, Leave it, Raise it). A choice is not scored: it is set beside what was done, the monitor's figures for that minute, and what followed, and the strip then runs on to the end of what followed (`to`, in seconds of the recording). A summary sets the four calls beside what was done, and says that the record shows what was done, not what should have been done, and not why. Nothing is stored.
+
+- `REPLAY`, `REPLAY_Q` and `REPLAY_CHOICES` sit after the case's helpers, before storage. `drawReplayStrip` and `ReplayStrip` sit after `CaseStrip`, and `Replay` before `BenchScreen`. The strip uses the case strip's sizes, rows, picture and colours; the mark goes down before the levels are written, so it passes behind them, as on the case strip.
+- It is a view of the Learn tab (`view === "replay"`), so no hook was added to `App`. Three ways in: New in (`WHATS_NEW.open === "replay"`), a button under Run as a teaching session on the home screen, and a button on the last point of A real case only (`onReplay`).
+- On a phone the strip comes under the three answers, where what followed is drawn once a choice is made; on a wide screen it stands under the scope.
+- The remifentanil is quoted only as a direction and a minute, never as a figure, and its track is not in the app. The case's extract carries it per second (`rf40` in `case4165.npz`).
+
+**Its gates.** `gates9.js` (37 gates) holds every figure the four moments quote to the app's own tables and to `data3/reference_v33.json`: the per-second BIS and the pump's estimates of propofol and remifentanil, written from `case4165.npz` by `data3/mk_reference33.py`, which shares no code with the app. It also holds that nothing said before a choice gives a figure of the monitor or the pump or names the stretch, that the scope is blind and the strip kept back in the screen itself, and that each `to` stops before the next moment begins. `mutate_v33.py` puts 20 faults into copies of the source and each is caught by the gate named for it. `theme_gates_v33.py` (43) takes the three new blocks out of v33, puts the 14 declared lines back as they were, and must get v32 byte for byte; it then holds the new code to colours from THEMES only, the UI and MN faces, buttons of 44 px and more, prose in ink, no hook added to an old component, and nothing stored, fetched or memoised. `mutate_theme_v33.py`: 8 faults, 8 caught.
+
+**Results on the v33 build.** Signal 166, case 123, Your turn 37, content 36, smoke 21, theme 43. In Chromium: `sweep_replay.cjs` 105 of 105 at 440 x 800, 390 x 844, 360 x 640, 820 x 1180 and 1728 x 1000, and in the paper theme; the v32 browser checks with the version moved on by one (`sweep_case33.cjs` 196 at 390 x 844, 440 x 956 and 197 at 820 x 1180, `about_check33.cjs` 23, `test_offline33.cjs` 23) and unchanged (`sweep_m17.cjs` 29, `statements_check.cjs` 11, `realtime_check.cjs` 9). Two results are the checks', not the page's: `sweep_case.cjs` at 1728 x 1000 fails the same eight empty-column probes on v32 and on v33, and `clock_check.cjs` run for 20 s a rate fails the same one line on both (it is meant to be run for 60).
+
+## Changing v33 safely
+
+- A sentence of `REPLAY` that quotes a figure is tied to that figure by `gates9.js`. Change the two together, and run `mutate_v33.py` after changing a gate.
+- `to` must stop before the next moment's stretch begins, or at the end of the case, so that a reveal never shows the next moment's own minute.
+- `say`, the words before a choice, gives no figure of the monitor or the pump and does not name the stretch.
+- The scope in Your turn is always `blind`, and the strip is given `to` only once a choice has been made.
+- `run_gates33.sh <folder with these files> <folder holding data3 and data>` runs every suite; `data3` and `data` are kept on the author's Mac with the working files.
+
+Kept on the author's Mac in `Downloads/Reading the EEG v33`, not in the repository: `patch_v33.py` (v32 to v33), `data3/mk_reference33.py` and `data3/reference_v33.json`, the browser checks (`sweep_replay.cjs`, `sweep_case33.cjs`, `about_check33.cjs`, `test_offline33.cjs`), the pictures of the checks, and `NOTES.md`.
+
+---
+
+**v32, 4 December 2026, and the back link of 9 December 2026** are described below.
 
 **9 December 2026, still v32:** a “‹ ganeshsivasankara.com” link (`SiteBack`, defined after `OUTBOUND`) heads the two opening screens, Landing and Home, and opens My work in the same tab. It is the one link that does not open a new tab, so the Before you start line now reads “Links to other sites open in a new tab”, and `theme_gates_v32.py` checks for “open in a new tab”.
 
