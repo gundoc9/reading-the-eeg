@@ -30,7 +30,7 @@ Kept on the author's Mac in `Downloads/Reading the EEG v33`, not in the reposito
 
 **v32, 4 December 2026, and the back link of 9 December 2026** are described below.
 
-**9 December 2026, still v32:** a “‹ ganeshsivasankara.com” link (`SiteBack`, defined after `OUTBOUND`) heads the two opening screens, Landing and Home, and opens My work in the same tab. It is the one link that does not open a new tab, so the Before you start line now reads “Links to other sites open in a new tab”, and `theme_gates_v32.py` checks for “open in a new tab”.
+**11 December 2026:** the “‹ ganeshsivasankara.com” link that headed the two opening screens from 9 December (`SiteBack`) was taken out again at Dr Sivasankara's word. The Before you start line reads “Links open in a new tab” as it did before, and `theme_gates_v32.py` checks for those words. With the link gone, `theme_gates_v33.py` is run against the v32 source of 4 December (commit bd2aed0), the one without the link, and passes 43 of 43; every other suite passes as on the v33 build (signal 166, case 123, Your turn 37, content 36, smoke 21), and a fresh build from `app2.tsx` gives `index.html` byte for byte.
 
 ## What v32 added to v31
 

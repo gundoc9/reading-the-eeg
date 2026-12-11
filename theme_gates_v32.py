@@ -410,7 +410,7 @@ urls = sorted(set(re.findall(r'https?://[^"\')> ]+', src))
 gate(not urls, "every outbound destination is a declared tappable link", str(urls))
 gate('target="_blank"' in src and 'rel="noopener noreferrer"' in src,
      "outbound links open in a new tab and cannot reach back into the page")
-gate("open in a new tab" in src and "only when you tap them" in src,
+gate("Links open in a new tab" in src and "only when you tap them" in src,
      "the privacy wording names links as the one exception")
 
 # The previous version of this section carried a hand-written list of 12 pairs
